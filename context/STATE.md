@@ -1,6 +1,6 @@
 # Current Project State — Handoff Checkpoint
 
-> **Handoff Note:** Clean rewrite COMPLETE (Steps 1-8). `main` history pruned to a single fresh commit (local only; NOT force-pushed to `origin` — push only when the user asks: `git push --force origin main`).
+> **Handoff Note:** Clean rewrite COMPLETE (Steps 1-8). `main` history pruned to a single fresh commit and force-pushed to `origin` (2026-12-13).
 
 ## Final Status 2026-12-13
 - All checks green: `ruff check backend` clean, backend pytest 49 passed, `npm run lint` 0 problems, `npm run build` passes.
