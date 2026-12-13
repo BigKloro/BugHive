@@ -1,10 +1,10 @@
 # Agent instructions
-Before any work, read context/STATE.md. Read context/PROJECT.md and context/OUTPUT.md only when the task needs scope, commands or output format.
+Before any work, read context/STATE.md (local only, gitignored; skip the context/ steps if absent). Read context/PROJECT.md and context/OUTPUT.md only when the task needs scope, commands or output format.
 Read context/DECISIONS.md before changing a design choice.
 
 ## Rules
 - Keep `context/` out of git (it is in `.gitignore`); never `git add` it.
-- Use only synthetic or public requirement documents in the repository; never ingest, copy, or reference real internship or proprietary company materials.
+- Use only synthetic or public requirement documents in the repository; never ingest, copy, or reference proprietary company materials.
 - Build the Playwright Browser Agent loop (`Observe -> Decide -> Act -> Verify`) from scratch; do not wrap high-level browser agent libraries such as `browser-use`.
 - Route all LLM calls through local subscription CLIs (`claude_code` via `claude -p` or `agy` via `agy -p`) with configurable per-role model pairing; do not require paid API keys or Docker.
 - Keep the LangGraph test-generation pipeline slim and readable, and surface live agent execution in a Swarm-style visualizer.

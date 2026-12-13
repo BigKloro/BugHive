@@ -167,7 +167,7 @@ def run_cli(
             )
         return _parse_claude_output(proc.stdout, structured=schema is not None)
 
-    with tempfile.TemporaryDirectory(prefix="qa_copilot_agy_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="bughive_agy_") as tmp_dir:
         schema_path: Path | None = None
         if schema is not None:
             schema_path = Path(tmp_dir) / "schema.json"
@@ -219,7 +219,7 @@ async def arun_cli(
             )
         return _parse_claude_output(stdout, structured=schema is not None)
 
-    with tempfile.TemporaryDirectory(prefix="qa_copilot_agy_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="bughive_agy_") as tmp_dir:
         schema_path: Path | None = None
         if schema is not None:
             schema_path = Path(tmp_dir) / "schema.json"

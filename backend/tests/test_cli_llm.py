@@ -86,10 +86,10 @@ def test_parse_agy_output() -> None:
 def test_subscription_env_strips_api_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "GOOGLE_API_KEY"):
         monkeypatch.setenv(key, "dummy")
-    monkeypatch.setenv("QA_COPILOT_KEEP", "1")
+    monkeypatch.setenv("BUGHIVE_KEEP", "1")
     env = cli_llm._subscription_env()
     assert not set(env) & cli_llm._STRIPPED_API_KEYS
-    assert env["QA_COPILOT_KEEP"] == "1"
+    assert env["BUGHIVE_KEEP"] == "1"
 
 
 def test_run_cli_claude_pipes_prompt_on_stdin(
