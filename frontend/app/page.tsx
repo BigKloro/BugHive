@@ -349,7 +349,7 @@ export default function Workspace() {
                 )}
               </section>
 
-              <SwarmVisualizer view={view} pairing={run.model_pairing} />
+              <SwarmVisualizer view={view} pairing={run.model_pairing} runTitle={run.title} />
 
               {busy !== "generate" && (
                 <TestCaseEditor

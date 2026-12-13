@@ -19,8 +19,12 @@ export interface AgentCard {
   endedAt: string | null;
 }
 
+/** Events the hive replays: agent status changes and agent-to-agent messages, in arrival order. */
+export type HiveEvent = Extract<StreamEvent, { event: "swarm.agent_status" | "swarm.message" }>;
+
 export interface SwarmView {
   agents: Record<string, AgentCard>;
+  timeline: HiveEvent[];
   messages: SwarmMessageData[];
   steps: BrowserStepData[];
   results: Record<string, BrowserCompletedData>;
@@ -37,7 +41,7 @@ export const BASE_ROSTER: ReadonlyArray<{ agent: string; role: string; modelKey:
 export const SIGNOFF_AGENT = "signoff-author";
 
 export function emptyView(): SwarmView {
-  return { agents: {}, messages: [], steps: [], results: {} };
+  return { agents: {}, timeline: [], messages: [], steps: [], results: {} };
 }
 
 function upsertAgent(view: SwarmView, d: AgentStatusData): SwarmView {
@@ -59,9 +63,9 @@ function upsertAgent(view: SwarmView, d: AgentStatusData): SwarmView {
 export function applyEvent(view: SwarmView, ev: StreamEvent): SwarmView {
   switch (ev.event) {
     case "swarm.agent_status":
-      return upsertAgent(view, ev.data);
+      return { ...upsertAgent(view, ev.data), timeline: [...view.timeline, ev] };
     case "swarm.message":
-      return { ...view, messages: [...view.messages, ev.data] };
+      return { ...view, messages: [...view.messages, ev.data], timeline: [...view.timeline, ev] };
     case "browser.step_completed":
       return { ...view, steps: [...view.steps, ev.data] };
     case "browser.completed":
@@ -100,13 +104,16 @@ export function viewFromRun(run: Run): SwarmView {
   }
   view = { ...view, steps, results };
   if (run.signoff) {
-    view = upsertAgent(view, {
+    view = applyEvent(view, {
+      event: "swarm.agent_status",
+      data: {
       agent: SIGNOFF_AGENT,
       role: "Sign-Off Author",
       model: `${run.model_pairing.provider}:${run.model_pairing.signoff_model}`,
       status: "done",
       detail: `Verdict ${run.signoff.verdict} (${run.signoff.llm_used ? "LLM narrative" : "deterministic fallback narrative"})`,
       timestamp: run.signoff.generated_at,
+      },
     });
   }
   return view;
