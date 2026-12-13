@@ -48,7 +48,7 @@ export interface HealthResponse {
 
 // ---- Runs ----
 
-export type Preset = "saucedemo" | "custom";
+export type Preset = "saucedemo" | "practicesoftwaretesting" | "uitestingplayground" | "custom";
 export type RunStatus = "draft" | "generating" | "planned" | "executing" | "completed" | "signed_off";
 export type Severity = "critical" | "high" | "medium" | "low";
 /** "happy_path" | "edge_boundary" | "negative_auth" from the swarm, "manual" for human-added cases. */
@@ -98,7 +98,19 @@ export interface TestCase {
 /** Test case as sent to PUT /test-cases (omit id/test_id for new manual rows). */
 export type TestCaseInput = Omit<TestCase, "id" | "test_id"> & { id?: string; test_id?: string };
 
-export type ActionType = "navigate" | "click" | "fill" | "select" | "scroll" | "go_back" | "finish";
+export type ActionType =
+  | "navigate"
+  | "click"
+  | "dblclick"
+  | "fill"
+  | "fill_form"
+  | "clear"
+  | "select"
+  | "press_key"
+  | "wait"
+  | "scroll"
+  | "go_back"
+  | "finish";
 export type BrowserOutcome = "in_progress" | "test_passed" | "bug_detected" | "agent_blocked";
 export type FinalOutcome = Exclude<BrowserOutcome, "in_progress">;
 
@@ -108,6 +120,8 @@ export interface StepRecord {
   action: ActionType;
   target: string | null;
   thought: string;
+  goal_progress?: string | null;
+  deviation_note?: string | null;
   outcome: BrowserOutcome;
   screenshot_path: string | null;
   duration_ms: number;
@@ -128,6 +142,9 @@ export interface Execution {
   console_errors: string[];
   trajectory: StepRecord[];
   final_screenshot_path: string | null;
+  deviation_notes?: string[];
+  network_summary?: string[];
+  blocker_action_needed?: string | null;
   started_at: string;
   completed_at: string | null;
 }
@@ -394,6 +411,24 @@ export interface BrowserCompletedData {
   trajectory: StepRecord[];
   duration_ms: number;
   final_screenshot_path: string | null;
+  deviation_notes?: string[];
+  network_summary?: string[];
+  blocker_action_needed?: string | null;
+}
+
+export interface SiteMemoryNote {
+  note: string;
+  hits: number;
+  updated_at: string;
+}
+
+export interface SiteMemoryOrigin {
+  origin: string;
+  notes: SiteMemoryNote[];
+}
+
+export interface SiteMemoryResponse {
+  origins: SiteMemoryOrigin[];
 }
 
 export interface ErrorData {

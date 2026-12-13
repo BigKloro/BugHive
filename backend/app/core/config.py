@@ -14,6 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 CLIProvider = Literal["claude_code", "agy"]
 ModelRole = Literal["worker", "reviewer", "browser", "signoff"]
+PresetId = Literal["saucedemo", "practicesoftwaretesting", "uitestingplayground", "custom"]
 
 _CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # "model:effort" ids become `--model model --effort effort`; a bare id keeps the CLI default effort.
@@ -94,6 +95,8 @@ class Settings(BaseSettings):
     sqlite_db_path: str = "storage/qa_copilot.sqlite"
 
     saucedemo_base_url: str = "https://www.saucedemo.com"
+    practicesoftwaretesting_base_url: str = "https://practicesoftwaretesting.com"
+    uitestingplayground_base_url: str = "http://uitestingplayground.com"
 
     jira_base_url: str = ""
     jira_email: str = ""
@@ -158,6 +161,49 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Return cached application settings."""
     return Settings()
+
+
+def get_demo_presets(settings: Settings | None = None) -> dict[str, dict[str, object]]:
+    """Return built-in demo target presets with required API/CDN hosts and personas."""
+    cfg = settings or get_settings()
+    return {
+        "saucedemo": {
+            "label": "SauceDemo (SwagLabs)",
+            "url": cfg.saucedemo_base_url,
+            "extra_allowed_hosts": [],
+            "default_persona": "standard_user",
+            "personas": [
+                "standard_user",
+                "locked_out_user",
+                "problem_user",
+                "error_user",
+                "performance_glitch_user",
+            ],
+        },
+        "practicesoftwaretesting": {
+            "label": "Practice Software Testing (Toolshop)",
+            "url": cfg.practicesoftwaretesting_base_url,
+            "extra_allowed_hosts": ["api.practicesoftwaretesting.com"],
+            "default_persona": "customer@practicesoftwaretesting.com",
+            "personas": [
+                "customer@practicesoftwaretesting.com",
+                "customer2@practicesoftwaretesting.com",
+                "admin@practicesoftwaretesting.com",
+                "guest",
+            ],
+        },
+        "uitestingplayground": {
+            "label": "UI Testing Playground",
+            "url": cfg.uitestingplayground_base_url,
+            "extra_allowed_hosts": [
+                "code.jquery.com",
+                "cdnjs.cloudflare.com",
+                "maxcdn.bootstrapcdn.com",
+            ],
+            "default_persona": "default_user",
+            "personas": ["default_user"],
+        },
+    }
 
 
 def is_provider_available(provider: CLIProvider) -> bool:

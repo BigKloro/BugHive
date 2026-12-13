@@ -555,3 +555,53 @@ def test_jira_pdf_google_and_regenerate_endpoints(
         json={"instruction": "Try again"},
     )
     assert bad_regen.status_code == 422
+
+
+def test_demo_presets_endpoints_and_allowed_hosts(client: TestClient) -> None:
+    presets_res = client.get("/api/presets")
+    assert presets_res.status_code == 200
+    presets_data = presets_res.json()
+    assert {"saucedemo", "practicesoftwaretesting", "uitestingplayground"} <= set(presets_data)
+    assert presets_data["uitestingplayground"]["url"].startswith("http://")
+
+    pst = client.post(
+        "/api/runs",
+        json={
+            "title": "Toolshop Demo",
+            "preset": "practicesoftwaretesting",
+            "extra_allowed_hosts": ["cdn.example.com"],
+        },
+    )
+    assert pst.status_code == 201
+    pst_run = pst.json()
+    assert pst_run["target_url"] == "https://practicesoftwaretesting.com"
+    assert "api.practicesoftwaretesting.com" in pst_run["extra_allowed_hosts"]
+    assert "cdn.example.com" in pst_run["extra_allowed_hosts"]
+
+    patched = client.patch(f"/api/runs/{pst_run['id']}", json={"preset": "uitestingplayground"})
+    assert patched.status_code == 200
+    uip_run = patched.json()
+    assert uip_run["target_url"] == "http://uitestingplayground.com"
+    assert "code.jquery.com" in uip_run["extra_allowed_hosts"]
+
+
+async def test_site_memory_endpoints_list_and_clear(client: TestClient) -> None:
+    db = app.dependency_overrides[get_db]() if get_db in app.dependency_overrides else None
+    assert db is not None
+    await db.upsert_site_memory("https://app-a.test", ["Add button is labeled Create"])
+    await db.upsert_site_memory("https://app-b.test", ["Submit stays disabled until valid"])
+
+    all_res = client.get("/api/site-memory")
+    assert all_res.status_code == 200
+    origins = {o["origin"]: o["notes"] for o in all_res.json()["origins"]}
+    assert set(origins) == {"https://app-a.test", "https://app-b.test"}
+    assert origins["https://app-a.test"][0]["note"] == "Add button is labeled Create"
+
+    del_one = client.delete("/api/site-memory", params={"origin": "https://app-a.test"})
+    assert del_one.status_code == 200 and del_one.json()["deleted"] == 1
+
+    del_all = client.delete("/api/site-memory")
+    assert del_all.status_code == 200 and del_all.json()["deleted"] == 1
+    assert client.get("/api/site-memory").json() == {"origins": []}
+
+

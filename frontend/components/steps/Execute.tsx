@@ -35,9 +35,16 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
       {result.outcome !== "test_passed" && (
         <div className={`banner ${result.outcome === "bug_detected" ? "bad" : "warn"}`}>
           <Icon name={result.outcome === "bug_detected" ? "stop" : "warn"} />
-          <span>
-            <b>{result.outcome === "bug_detected" ? "Failed." : "Blocked."}</b> {result.failure_reason ?? result.evidence_summary}
-          </span>
+          <div className="grid gap-1">
+            <span>
+              <b>{result.outcome === "bug_detected" ? "Failed." : "Blocked."}</b> {result.failure_reason ?? result.evidence_summary}
+            </span>
+            {result.outcome === "agent_blocked" && result.blocker_action_needed && (
+              <span>
+                <b>Action needed:</b> {result.blocker_action_needed}
+              </span>
+            )}
+          </div>
         </div>
       )}
       <Screenshot path={shot} alt={`${result.test_id} step ${cur?.step ?? "final"} annotated screenshot`} />
@@ -68,6 +75,30 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
           </li>
         ))}
       </ol>
+      {(result.deviation_notes?.length ?? 0) > 0 && (
+        <>
+          <h2 className="h2 mt-4">UI deviations &amp; caveats</h2>
+          <ul className="m-0 list-disc pl-5 text-[13px] text-muted">
+            {result.deviation_notes!.map((d, i) => (
+              <li key={i} className="py-1">
+                {d}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {(result.network_summary?.length ?? 0) > 0 && (
+        <>
+          <h2 className="h2 mt-4">Network activity</h2>
+          <ul className="mono m-0 list-none p-0 text-[12px] text-muted">
+            {result.network_summary!.map((n, i) => (
+              <li key={i} className="break-all border-b border-line py-1">
+                {n}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {result.console_errors.length > 0 && (
         <>
           <h2 className="h2 mt-4">Console errors</h2>
@@ -104,6 +135,8 @@ export default function Execute({ run, view, liveSince, planIds, initialTest, er
   const approved = run.test_cases.filter((t) => t.approved);
   const results = run.test_cases.map((t) => view.results[t.id]).filter((r): r is BrowserCompletedData => !!r);
   const pre = !live && results.length === 0;
+  const failed = results.filter((r) => r.outcome === "bug_detected");
+  const blocked = results.filter((r) => r.outcome === "agent_blocked");
   const notPassed = results.filter((r) => r.outcome !== "test_passed");
 
   const start = (ids: string[]) => {
@@ -220,9 +253,19 @@ export default function Execute({ run, view, liveSince, planIds, initialTest, er
         ) : (
           <>
             <BarNote />
-            {notPassed.length > 0 && (
+            {blocked.length > 0 && (
+              <button type="button" className="ghost" onClick={() => start(blocked.map((r) => r.test_case_id))}>
+                Rerun blocked ({blocked.length})
+              </button>
+            )}
+            {failed.length > 0 && blocked.length > 0 && (
               <button type="button" className="ghost" onClick={() => start(notPassed.map((r) => r.test_case_id))}>
-                Rerun failed and blocked ({notPassed.length})
+                Rerun failed &amp; blocked ({notPassed.length})
+              </button>
+            )}
+            {failed.length > 0 && blocked.length === 0 && (
+              <button type="button" className="ghost" onClick={() => start(failed.map((r) => r.test_case_id))}>
+                Rerun failed ({failed.length})
               </button>
             )}
             <button type="button" className="ghost" onClick={() => start(approved.map((t) => t.id))}>

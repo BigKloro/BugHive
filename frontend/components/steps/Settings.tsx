@@ -1,7 +1,7 @@
 "use client";
 
-import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
-import type { GoogleSheetsStatus, ModelPairing, ProviderCatalog, RetrievalMode, SearchResponse } from "@/types/api";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import type { GoogleSheetsStatus, ModelPairing, ProviderCatalog, RetrievalMode, SearchResponse, SiteMemoryOrigin } from "@/types/api";
 import { api } from "@/lib/api";
 import ModelPairingPicker from "@/components/ModelPairingPicker";
 import { BarNote, errorMessage, Icon, PageFrame, Pill, prefs, Segmented } from "@/components/ui";
@@ -32,15 +32,31 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, googleJu
   const [pairing, setPairingState] = useState<ModelPairing | null>(() => (catalog ? prefs.defaultPairing(catalog.default_pairing) : null));
   const effectivePairing = pairing ?? (catalog ? prefs.defaultPairing(catalog.default_pairing) : null);
 
-  const [busy, setBusy] = useState<"ingest" | "upload" | "search" | "pdf" | "google" | null>(null);
+  const [busy, setBusy] = useState<"ingest" | "upload" | "search" | "pdf" | "google" | "memory" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
+  const [siteMemory, setSiteMemory] = useState<SiteMemoryOrigin[]>([]);
   const [spec, setSpec] = useState({ doc_id: "", title: "", feature_area: "custom", version: "v1.0-active", content: "" });
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<RetrievalMode>("hybrid_rerank");
   const [results, setResults] = useState<SearchResponse | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .siteMemory()
+      .then((res) => {
+        if (active) setSiteMemory(res.origins);
+      })
+      .catch(() => {
+        // non-blocking settings fetch
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const setTheme = (t: Theme) => {
     setThemeState(t);
@@ -144,6 +160,14 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, googleJu
       onIndexed();
     });
 
+  const clearMemory = (origin?: string) =>
+    guard("memory", async () => {
+      const r = await api.clearSiteMemory(origin);
+      const refreshed = await api.siteMemory();
+      setSiteMemory(refreshed.origins);
+      setNotice(origin ? `Cleared ${r.deleted} site memory note(s) for ${origin}.` : `Cleared ${r.deleted} site memory note(s).`);
+    });
+
   const gsConfigured = Boolean(googleSheets?.configured);
   const gsConnected = Boolean(googleSheets?.connected);
   const gsMode = googleSheets?.mode ?? null;
@@ -212,6 +236,46 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, googleJu
             )}
           </div>
         </div>
+      </div>
+
+      <h2 className="h2">Site memory</h2>
+      <p className="hint">Learned UI adaptation notes per origin, shared across runs and refreshed automatically.</p>
+      <div className="rows">
+        {siteMemory.length === 0 ? (
+          <div className="row">
+            <div>
+              <span className="t">No learned site memory yet</span>
+              <span className="d">When the browser agent adapts to renamed labels or UI drift, notes are saved here per origin.</span>
+            </div>
+            <Pill icon="minus">Empty</Pill>
+          </div>
+        ) : (
+          <>
+            {siteMemory.map((group) => (
+              <div key={group.origin} className="row">
+                <div className="min-w-0">
+                  <span className="t mono text-[13px]">{group.origin}</span>
+                  <ul className="m-0 mt-1 list-disc pl-4 text-[13px] text-muted">
+                    {group.notes.map((n, idx) => (
+                      <li key={idx}>
+                        {n.note} <span className="mono text-[11px]">(×{n.hits})</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <button type="button" className="ghost sm danger" disabled={busy !== null} onClick={() => void clearMemory(group.origin)}>
+                  Clear
+                </button>
+              </div>
+            ))}
+            <div className="row">
+              <span className="d">{siteMemory.length} origin(s) stored</span>
+              <button type="button" className="ghost sm danger" disabled={busy !== null} onClick={() => void clearMemory()}>
+                Clear all
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
       <h2 className="h2">Knowledge base</h2>

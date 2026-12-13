@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import aiosqlite
 
+from app.browser.playbook import normalize_note_key, sanitize_site_note
 from app.core.config import get_settings
 
 
@@ -71,9 +73,21 @@ CREATE TABLE IF NOT EXISTS test_executions (
     console_errors_json TEXT NOT NULL DEFAULT '[]',
     trajectory_json TEXT NOT NULL DEFAULT '[]',
     final_screenshot_path TEXT,
+    deviation_notes_json TEXT NOT NULL DEFAULT '[]',
+    network_summary_json TEXT NOT NULL DEFAULT '[]',
+    blocker_action_needed TEXT,
     started_at TEXT NOT NULL,
     completed_at TEXT,
     FOREIGN KEY(run_id) REFERENCES sit_runs(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS site_memory (
+    origin TEXT NOT NULL,
+    note_key TEXT NOT NULL,
+    note TEXT NOT NULL,
+    hits INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (origin, note_key)
 );
 """
 
@@ -94,6 +108,20 @@ class SitDatabase:
             if "spec_notes_json" not in cols:
                 await db.execute(
                     "ALTER TABLE sit_runs ADD COLUMN spec_notes_json TEXT NOT NULL DEFAULT '[]';"
+                )
+            ex_cur = await db.execute("PRAGMA table_info(test_executions);")
+            ex_cols = {row[1] for row in await ex_cur.fetchall()}
+            if "deviation_notes_json" not in ex_cols:
+                await db.execute(
+                    "ALTER TABLE test_executions ADD COLUMN deviation_notes_json TEXT NOT NULL DEFAULT '[]';"
+                )
+            if "network_summary_json" not in ex_cols:
+                await db.execute(
+                    "ALTER TABLE test_executions ADD COLUMN network_summary_json TEXT NOT NULL DEFAULT '[]';"
+                )
+            if "blocker_action_needed" not in ex_cols:
+                await db.execute(
+                    "ALTER TABLE test_executions ADD COLUMN blocker_action_needed TEXT;"
                 )
             await db.commit()
 
@@ -320,8 +348,9 @@ class SitDatabase:
                     id, run_id, test_case_id, test_id, worker_name, outcome,
                     failure_reason, steps_taken, max_steps, duration_ms,
                     evidence_summary, console_errors_json, trajectory_json,
-                    final_screenshot_path, started_at, completed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    final_screenshot_path, deviation_notes_json, network_summary_json,
+                    blocker_action_needed, started_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     exec_id,
@@ -338,6 +367,9 @@ class SitDatabase:
                     json.dumps(execution.get("console_errors", [])),
                     json.dumps(execution.get("trajectory", [])),
                     execution.get("final_screenshot_path"),
+                    json.dumps(execution.get("deviation_notes", [])),
+                    json.dumps(execution.get("network_summary", [])),
+                    execution.get("blocker_action_needed"),
                     execution.get("started_at") or _now_iso(),
                     execution.get("completed_at") or _now_iso(),
                 ),
@@ -416,6 +448,9 @@ class SitDatabase:
                         "console_errors": json.loads(e["console_errors_json"]),
                         "trajectory": json.loads(e["trajectory_json"]),
                         "final_screenshot_path": e["final_screenshot_path"],
+                        "deviation_notes": json.loads(e["deviation_notes_json"]),
+                        "network_summary": json.loads(e["network_summary_json"]),
+                        "blocker_action_needed": e["blocker_action_needed"],
                         "started_at": e["started_at"],
                         "completed_at": e["completed_at"],
                     }
@@ -424,3 +459,95 @@ class SitDatabase:
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
             }
+
+    async def list_site_memory(self, origin: str | None = None) -> list[dict[str, Any]]:
+        """Return persisted site memory notes, optionally filtered to a single origin."""
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            if origin:
+                cur = await db.execute(
+                    """
+                    SELECT origin, note_key, note, hits, updated_at
+                    FROM site_memory
+                    WHERE origin = ?
+                    ORDER BY updated_at DESC, hits DESC
+                    """,
+                    (origin,),
+                )
+            else:
+                cur = await db.execute(
+                    """
+                    SELECT origin, note_key, note, hits, updated_at
+                    FROM site_memory
+                    ORDER BY origin ASC, updated_at DESC, hits DESC
+                    """
+                )
+            rows = await cur.fetchall()
+            return [
+                {
+                    "origin": row["origin"],
+                    "note_key": row["note_key"],
+                    "note": row["note"],
+                    "hits": int(row["hits"]),
+                    "updated_at": row["updated_at"],
+                }
+                for row in rows
+            ]
+
+    async def upsert_site_memory(
+        self,
+        origin: str,
+        notes: Iterable[str],
+        *,
+        max_per_origin: int = 12,
+    ) -> int:
+        """Persist sanitized site memory notes for an origin, capping per-origin rows."""
+        if not origin:
+            return 0
+        now = _now_iso()
+        upserted = 0
+        async with aiosqlite.connect(self.db_path) as db:
+            for raw in notes:
+                clean = sanitize_site_note(raw)
+                if not clean:
+                    continue
+                key = normalize_note_key(clean)
+                if not key:
+                    continue
+                await db.execute(
+                    """
+                    INSERT INTO site_memory (origin, note_key, note, hits, updated_at)
+                    VALUES (?, ?, ?, 1, ?)
+                    ON CONFLICT(origin, note_key) DO UPDATE SET
+                        note = excluded.note,
+                        hits = site_memory.hits + 1,
+                        updated_at = excluded.updated_at
+                    """,
+                    (origin, key, clean, now),
+                )
+                upserted += 1
+
+            await db.execute(
+                """
+                DELETE FROM site_memory
+                WHERE origin = ? AND note_key NOT IN (
+                    SELECT note_key FROM site_memory
+                    WHERE origin = ?
+                    ORDER BY updated_at DESC, hits DESC
+                    LIMIT ?
+                )
+                """,
+                (origin, origin, max(1, int(max_per_origin))),
+            )
+            await db.commit()
+        return upserted
+
+    async def clear_site_memory(self, origin: str | None = None) -> int:
+        """Delete site memory rows for one origin or all origins."""
+        async with aiosqlite.connect(self.db_path) as db:
+            if origin:
+                cur = await db.execute("DELETE FROM site_memory WHERE origin = ?", (origin,))
+            else:
+                cur = await db.execute("DELETE FROM site_memory")
+            await db.commit()
+            return cur.rowcount

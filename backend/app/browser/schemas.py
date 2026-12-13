@@ -8,7 +8,20 @@ from pydantic import BaseModel, Field
 
 from app.core.config import ModelPairingConfig
 
-ActionType = Literal["navigate", "click", "fill", "select", "scroll", "go_back", "finish"]
+ActionType = Literal[
+    "navigate",
+    "click",
+    "dblclick",
+    "fill",
+    "fill_form",
+    "clear",
+    "select",
+    "press_key",
+    "wait",
+    "scroll",
+    "go_back",
+    "finish",
+]
 BrowserOutcome = Literal["in_progress", "test_passed", "bug_detected", "agent_blocked"]
 FinalBrowserOutcome = Literal["test_passed", "bug_detected", "agent_blocked"]
 FailureReason = Literal[
@@ -20,6 +33,7 @@ FailureReason = Literal[
     "timeout",
     "navigation_error",
     "premature_verdict",
+    "precondition_unmet",
     "llm_error",
 ]
 
@@ -40,6 +54,26 @@ class InteractiveElement(BaseModel):
     options: list[dict[str, str]] = Field(default_factory=list)
     card_context: str | None = None
     bbox: dict[str, float] | None = None
+    disabled: bool = False
+    readonly: bool = False
+    checked: bool | None = None
+    validation_message: str | None = None
+
+
+class NetworkEvent(BaseModel):
+    """Compact path-only HTTP response summary observed during a browser run."""
+
+    method: str
+    path: str
+    status: int
+    ok: bool
+
+
+class FormFieldInput(BaseModel):
+    """Single element/value pair used inside a batched `fill_form` action."""
+
+    element_id: int = Field(..., ge=1)
+    text_value: str = ""
 
 
 class PageSnapshot(BaseModel):
@@ -57,6 +91,9 @@ class PageSnapshot(BaseModel):
     inventory_summary: list[dict[str, str]] = Field(default_factory=list)
     summary_totals: dict[str, str] = Field(default_factory=dict)
     console_errors: list[str] = Field(default_factory=list)
+    recent_network: list[NetworkEvent] = Field(default_factory=list)
+    non_get_request_count: int = 0
+    loading_indicators: list[str] = Field(default_factory=list)
     untrusted_prompt_view: str = ""
 
 
@@ -67,6 +104,10 @@ class BrowserDecision(BaseModel):
     action: ActionType
     element_id: int | None = None
     text_value: str | None = None
+    fields: list[FormFieldInput] = Field(default_factory=list)
+    goal_progress: str | None = None
+    deviation_note: str | None = None
+    blocker_action_needed: str | None = None
     outcome: BrowserOutcome = "in_progress"
     evidence_summary: str | None = None
 
@@ -79,6 +120,8 @@ class StepRecord(BaseModel):
     action: ActionType
     target: str | None = None
     thought: str
+    goal_progress: str | None = None
+    deviation_note: str | None = None
     outcome: BrowserOutcome
     screenshot_path: str | None = None
     duration_ms: float = 0.0
@@ -102,6 +145,7 @@ class BrowserRunRequest(BaseModel):
     save_screenshots: bool = True
     worker_name: str = "browser-runner-1"
     model_pairing: ModelPairingConfig = Field(default_factory=ModelPairingConfig)
+    site_memory_notes: list[str] = Field(default_factory=list)
     # Transient runtime-only credentials (never persisted to SQLite or sent to LLMs)
     login_username: str | None = None
     login_password: str | None = Field(default=None, repr=False, exclude=True)
@@ -156,3 +200,7 @@ class BrowserRunResult(BaseModel):
     trajectory: list[StepRecord] = Field(default_factory=list)
     duration_ms: float = 0.0
     final_screenshot_path: str | None = None
+    deviation_notes: list[str] = Field(default_factory=list)
+    network_summary: list[str] = Field(default_factory=list)
+    blocker_action_needed: str | None = None
+    learned_site_notes: list[str] = Field(default_factory=list)

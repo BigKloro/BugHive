@@ -14,6 +14,7 @@ import type {
   SearchRequest,
   SearchResponse,
   SignOffReport,
+  SiteMemoryResponse,
   SpecUploadRequest,
   SpecUploadResponse,
   StreamEvent,
@@ -186,6 +187,11 @@ export const api = {
 
   googleAuthUrl: () => request<{ url: string }>("GET", "/api/google/auth-url"),
   googleDisconnect: () => request<{ disconnected: boolean }>("POST", "/api/google/disconnect"),
+
+  siteMemory: (origin?: string) =>
+    request<SiteMemoryResponse>("GET", origin ? `/api/site-memory?origin=${encodeURIComponent(origin)}` : "/api/site-memory"),
+  clearSiteMemory: (origin?: string) =>
+    request<{ deleted: number }>("DELETE", origin ? `/api/site-memory?origin=${encodeURIComponent(origin)}` : "/api/site-memory"),
 
   generate: (id: string, onEvent: (ev: StreamEvent) => void, signal?: AbortSignal) =>
     postSSE(`/api/runs/${id}/generate`, {}, onEvent, signal),

@@ -431,3 +431,34 @@ def test_google_sheets_service_account_mode(
     res = upload_xlsx_as_google_sheet(b"PK", title="SA Sheet", settings=cfg)
     assert res["spreadsheet_id"] == "sa_sheet_1"
     assert res["url"] == "https://docs.google.com/spreadsheets/d/sa_sheet_1/edit"
+
+
+def test_deviation_notes_and_blocker_action_in_signoff_and_sheet() -> None:
+    from app.signoff.generator import compute_signoff_facts, render_markdown
+
+    run = _synthetic_run(with_executions=True)
+    run["executions"][0]["deviation_notes"] = ["Button labeled 'Add item' instead of 'Add'"]
+    run["executions"][2]["failure_reason"] = "precondition_unmet"
+    run["executions"][2]["blocker_action_needed"] = "Seed at least one active order record."
+
+    facts = compute_signoff_facts(run)
+    assert facts["deviations"] == [{"test_id": "HP-01", "note": "Button labeled 'Add item' instead of 'Add'"}]
+    assert "Action needed: Seed at least one active order record." in facts["coverage_gaps"][0]["reason"]
+
+    md = render_markdown(
+        run,
+        {
+            **facts,
+            "executive_summary": ["Summary bullet"],
+            "release_recommendation_note": "Fix gaps",
+            "llm_used": False,
+            "generated_at": "2026-12-13T00:00:00Z",
+        },
+    )
+    assert "## Execution Deviations & Caveats" in md
+    assert "Button labeled 'Add item' instead of 'Add'" in md
+
+    csv_text = export_csv(run)
+    assert "[Deviation] Button labeled 'Add item' instead of 'Add'" in csv_text
+    assert "Action needed: Seed at least one active order record." in csv_text
+

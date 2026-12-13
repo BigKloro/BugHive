@@ -154,16 +154,25 @@ def _case_status_and_notes(
     outcome = ex.get("outcome")
     evidence = str(ex.get("evidence_summary") or "").strip()
     review_note = str(tc.get("review_note") or "").strip()
+    deviations = [str(d).strip() for d in ex.get("deviation_notes", []) if str(d).strip()]
+    dev_suffix = " | ".join(f"[Deviation] {d}" for d in deviations)
+
+    def _with_deviations(base: str) -> str:
+        if base and dev_suffix:
+            return f"{base}\n{dev_suffix}"
+        return base or dev_suffix
+
     if outcome == "test_passed":
-        note = evidence or review_note
-        return "Passed", note
+        return "Passed", _with_deviations(evidence or review_note)
     if outcome == "bug_detected":
-        note = evidence or review_note
-        return "Failed", note
+        return "Failed", _with_deviations(evidence or review_note)
     if outcome == "agent_blocked":
         reason = str(ex.get("failure_reason") or "unknown").strip()
+        action_needed = str(ex.get("blocker_action_needed") or "").strip()
         blocked_note = f"BLOCKED ({reason}): {evidence}".strip()
-        return "Not Tested", blocked_note
+        if action_needed:
+            blocked_note = f"{blocked_note} | Action needed: {action_needed}"
+        return "Not Tested", _with_deviations(blocked_note)
     return "Not Tested", review_note
 
 

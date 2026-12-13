@@ -94,11 +94,17 @@ def compute_signoff_facts(run: dict[str, Any]) -> dict[str, Any]:
     case_status: dict[str, str] = {}
     defects: list[dict[str, Any]] = []
     gaps: list[dict[str, Any]] = []
+    deviations: list[dict[str, Any]] = []
     for tc in approved:
         ex = latest.get(str(tc.get("id", "")))
         status = _OUTCOME_STATUS[ex["outcome"]] if ex else "NOT_RUN"
         case_status[str(tc.get("id", ""))] = status
         severity = str(tc.get("severity", "high"))
+        if ex:
+            for dev in ex.get("deviation_notes") or []:
+                dev_str = str(dev).strip()
+                if dev_str:
+                    deviations.append({"test_id": tc["test_id"], "note": dev_str})
         if ex and status == "FAILED":
             defects.append(
                 {
@@ -109,17 +115,23 @@ def compute_signoff_facts(run: dict[str, Any]) -> dict[str, Any]:
                     "evidence_summary": ex.get("evidence_summary", ""),
                     "repro_steps": _repro_steps(tc, ex, target_url),
                     "console_errors": list(ex.get("console_errors", [])),
+                    "deviation_notes": list(ex.get("deviation_notes") or []),
                     "screenshot_path": _screenshot(ex),
                 }
             )
         elif ex and status == "BLOCKED":
             detail = ex.get("failure_reason") or "unknown"
+            action_needed = str(ex.get("blocker_action_needed") or "").strip()
+            reason_txt = f"Agent blocked ({detail}): {ex.get('evidence_summary', '')}".strip()
+            if action_needed:
+                reason_txt = f"{reason_txt} — Action needed: {action_needed}"
             gaps.append(
                 {
                     "test_id": tc["test_id"],
                     "title": tc.get("title", ""),
                     "severity": severity,
-                    "reason": f"Agent blocked ({detail}): {ex.get('evidence_summary', '')}".strip(),
+                    "reason": reason_txt,
+                    "blocker_action_needed": action_needed or None,
                 }
             )
         elif status == "NOT_RUN":
@@ -200,6 +212,7 @@ def compute_signoff_facts(run: dict[str, Any]) -> dict[str, Any]:
         "rtm": rtm,
         "defects": defects,
         "coverage_gaps": gaps,
+        "deviations": deviations,
     }
 
 
@@ -318,6 +331,11 @@ def render_markdown(run: dict[str, Any], report: dict[str, Any]) -> str:
         lines += [f"- **{g['test_id']}** {g['title']} ({g['severity']}): {g['reason']}" for g in report["coverage_gaps"]]
     else:
         lines.append("_No coverage gaps._")
+
+    deviations = report.get("deviations") or []
+    if deviations:
+        lines += ["", "## Execution Deviations & Caveats"]
+        lines += [f"- **{d['test_id']}:** {d['note']}" for d in deviations]
 
     spec_notes = [
         n
