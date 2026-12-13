@@ -1,4 +1,4 @@
-"""FastAPI entrypoint for the local QA-Copilot SIT workflow."""
+"""FastAPI entrypoint for the local BugHive SIT workflow."""
 
 from __future__ import annotations
 
@@ -127,7 +127,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-app = FastAPI(title="QA-Copilot", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="BugHive", version="0.1.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],

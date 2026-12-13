@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Starts QA-Copilot locally: FastAPI backend on :8000 and Next.js frontend on :3000.
+    Starts BugHive locally: FastAPI backend on :8000 and Next.js frontend on :3000.
     Press Ctrl+C to stop both.
 #>
 $ErrorActionPreference = "Stop"

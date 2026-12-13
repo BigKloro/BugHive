@@ -7,7 +7,7 @@ const geist = Geist({ subsets: ["latin"], variable: "--font-geist" });
 const geistMono = Geist_Mono({ subsets: ["latin"], variable: "--font-geist-mono" });
 
 export const metadata: Metadata = {
-  title: "QA-Copilot · SIT Workspace",
+  title: "BugHive · SIT Workspace",
   description:
     "Local-first SIT copilot: spec to LangGraph test generation, human review, parallel Playwright execution and evidence-backed sign-off.",
 };
