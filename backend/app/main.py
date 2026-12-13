@@ -201,6 +201,11 @@ async def _require_run(db: SitDatabase, run_id: str) -> dict[str, Any]:
     return run
 
 
+def effective_concurrency(provider: str, requested: int) -> int:
+    # agy: one browser runner at a time keeps headless call volume low (Antigravity account safety).
+    return 1 if provider == "agy" else requested
+
+
 def _require_idle(run: dict[str, Any]) -> None:
     if run["status"] in _BUSY_STATUSES:
         raise HTTPException(status_code=409, detail=f"Run is busy ({run['status']}).")
@@ -504,7 +509,7 @@ async def execute_test_cases(
         suite = stream_parallel_suite(
             requests,
             agent_factory=lambda: agent_builder(run_artifacts_dir),
-            concurrency=body.concurrency,
+            concurrency=effective_concurrency(pairing.provider, body.concurrency),
         )
         try:
             async with aclosing(suite) as stream:

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { BrowserCompletedData, ExecuteRequest, Preset, Severity, TestCase, TestCaseInput } from "@/types/api";
+import type { BrowserCompletedData, ExecuteRequest, Preset, ProviderId, Severity, TestCase, TestCaseInput } from "@/types/api";
 import { OutcomeBadge, SeverityBadge } from "@/components/ui";
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
@@ -45,17 +45,20 @@ interface Props {
   testCases: TestCase[];
   results: Record<string, BrowserCompletedData>;
   preset: Preset;
+  provider: ProviderId;
   busy: boolean;
   onSave: (cases: TestCaseInput[]) => Promise<TestCase[] | null>;
   onExecute: (req: ExecuteRequest) => Promise<void>;
 }
 
-export default function TestCaseEditor({ testCases, results, preset, busy, onSave, onExecute }: Props) {
+export default function TestCaseEditor({ testCases, results, preset, provider, busy, onSave, onExecute }: Props) {
+  const singleRunner = provider === "agy"; // backend enforces the same cap
   const [drafts, setDrafts] = useState<Draft[]>(() => testCases.map(toDraft));
   const [dirty, setDirty] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [concurrency, setConcurrency] = useState<1 | 2 | 3>(2);
+  const [picked, setConcurrency] = useState<1 | 2 | 3>(2);
+  const concurrency = singleRunner ? 1 : picked;
   const [headless, setHeadless] = useState(true);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -253,7 +256,9 @@ export default function TestCaseEditor({ testCases, results, preset, busy, onSav
                 key={n}
                 type="button"
                 onClick={() => setConcurrency(n)}
-                className={`px-3 py-2 text-sm ${concurrency === n ? "bg-zinc-100 text-zinc-900" : "text-zinc-300 hover:bg-zinc-800"}`}
+                disabled={singleRunner && n > 1}
+                title={singleRunner && n > 1 ? "agy runs are limited to 1 browser runner" : undefined}
+                className={`px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40 ${concurrency === n ? "bg-zinc-100 text-zinc-900" : "text-zinc-300 hover:bg-zinc-800"}`}
               >
                 ×{n}
               </button>

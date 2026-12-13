@@ -158,6 +158,7 @@ Design decisions are logged in [`context/DECISIONS.md`](context/DECISIONS.md).
 - **Slow by design.** Every LLM call starts a CLI process, and the browser agent makes one call per step, so a single test can take a while.
 - **No rule-based browser fallback.** Every browser action is chosen by the LLM, so results can vary between runs.
 - **Short tests only.** The 15-step cap means long, multi-page flows may end as blocked rather than passed or failed.
+- **`agy` runs one browser at a time.** Google may suspend Antigravity access for heavy automated use, so runs using `agy` are capped at 1 parallel browser runner (enforced by the backend) and the UI shows a warning. Prefer `claude_code` for browser tests and check Google's current Antigravity terms.
 - **Prompt size limit with `agy`.** `agy` receives the prompt as a command-line argument, and Windows caps a command line at about 32K characters, so very large prompts (for example a browser step on a big page) can fail with `agy`. `claude` reads the prompt from stdin and has no such limit.
 - **Strict host allowlist.** Sites that load scripts or styles from other domains (CDNs, login providers) may not work unless you add those hosts to the run.
 - **No CAPTCHA or multi-factor login support.**

@@ -40,6 +40,13 @@ export default function ModelPairingPicker({ catalog, value, onChange, disabled 
           </button>
         ))}
       </div>
+      {value.provider === "agy" && (
+        <p className="rounded-md border border-amber-900 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
+          Heads up: Google may suspend Antigravity access for heavy automated use. Browser tests make up to 15 calls each,
+          so runs on agy are limited to 1 browser runner at a time. Prefer Claude Code for the browser agent, keep runs
+          small, and check Google&apos;s current Antigravity terms.
+        </p>
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         {ROLES.map((r) => {
           const options = provider?.models ?? [];
