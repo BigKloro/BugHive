@@ -192,11 +192,12 @@ async def specialist_writer_node(
     target_url = task.get("target_url", "")
     preset = task.get("preset", "custom")
 
-    persona_note = (
-        f"Use persona='{persona}' (or another valid SwagLabs persona if the requirement explicitly tests it)."
-        if preset == "saucedemo"
-        else f"Use persona='{persona}'."
-    )
+    if preset == "saucedemo":
+        persona_note = f"Use persona='{persona}' (or another valid SwagLabs persona if the requirement explicitly tests it)."
+    elif preset == "practicesoftwaretesting":
+        persona_note = f"Use persona='{persona}' (or another Practice Software Testing Toolshop role/guest if the requirement tests it)."
+    else:
+        persona_note = f"Use persona='{persona}'."
 
     system_prompt = (
         f"You are `{agent_name}`, a specialist QA Engineer designing executable SIT test cases.\n"

@@ -132,17 +132,18 @@ async def test_dom_distiller_on_local_html(tmp_path: Path) -> None:
             await page.goto(page_file.as_uri())
             snap = await capture_page_snapshot(page, console_errors=["boom"])
 
-            labels = [(el.tag, el.dom_id, el.text) for el in snap.elements]
+            labels = [(el.tag, el.dom_id, el.text, el.disabled) for el in snap.elements]
             assert labels == [
-                ("input", "username", ""),
-                ("input", "password", ""),
-                ("button", "login", "Log in"),
-                ("select", "sort", "Name (A-Z)"),
-                ("button", None, "Add to cart"),
+                ("input", "username", "", False),
+                ("input", "password", "", False),
+                ("button", "login", "Log in", False),
+                ("button", None, "Disabled", True),
+                ("select", "sort", "Name (A-Z)", False),
+                ("button", None, "Add to cart", False),
             ]
-            assert [el.element_id for el in snap.elements] == [1, 2, 3, 4, 5]
-            assert snap.elements[3].options[1] == {"value": "lohi", "label": "Price (low)"}
-            assert snap.elements[4].card_context == "Backpack $29.99"
+            assert [el.element_id for el in snap.elements] == [1, 2, 3, 4, 5, 6]
+            assert snap.elements[4].options[1] == {"value": "lohi", "label": "Price (low)"}
+            assert snap.elements[5].card_context == "Backpack $29.99"
             assert snap.title == "Local Shop"
             assert snap.headings == ["Sign in", "Backpack"]
             assert snap.url_path.endswith("/login.html")
@@ -151,6 +152,7 @@ async def test_dom_distiller_on_local_html(tmp_path: Path) -> None:
             view = snap.untrusted_prompt_view
             assert view.count("</untrusted_page_data>") == 1 and "[REDACTED_TAG]" in view
             assert "[3] <button id=login> 'Log in'" in view
+            assert "[4] <button disabled> 'Disabled'" in view
 
             await page.fill("#username", "alice")
             await page.fill("#password", SECRET)
@@ -380,3 +382,165 @@ async def test_parallel_suite_cancels_runs_when_consumer_stops_early() -> None:
 
 async def test_parallel_suite_with_no_requests_yields_nothing() -> None:
     assert [ev async for ev in stream_parallel_suite([], agent_factory=FakeAgent)] == []
+
+
+def test_toolshop_persona_credential_resolution() -> None:
+    agent = PlaywrightBrowserAgent()
+    req_pst = BrowserRunRequest(
+        test_id="TC-PST-01",
+        persona="customer@practicesoftwaretesting.com",
+        navigation_goal="Sign in on the Toolshop login page.",
+        expected_observable_assertion="My account heading is visible.",
+        start_url="https://practicesoftwaretesting.com",
+    )
+    user, pw = agent._resolve_runtime_credentials(req_pst)
+    assert user == "customer@practicesoftwaretesting.com" and pw == "welcome01"
+
+    req_guest = req_pst.model_copy(update={"persona": "guest"})
+    assert agent._resolve_runtime_credentials(req_guest) == (None, None)
+
+    req_override = req_pst.model_copy(update={"login_username": "custom", "login_password": "pw2"})
+    assert agent._resolve_runtime_credentials(req_override) == ("custom", "pw2")
+
+
+async def test_dom_distiller_readonly_checkbox_and_loading_indicators(tmp_path: Path) -> None:
+    html = """<!doctype html><html><body>
+    <div aria-busy="true">Loading data...</div>
+    <input id="ro" value="FIXED" readonly>
+    <input id="agree" type="checkbox" checked>
+    </body></html>"""
+    p = tmp_path / "state.html"
+    p.write_text(html, encoding="utf-8")
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        try:
+            page = await browser.new_page()
+            await page.goto(p.as_uri())
+            snap = await capture_page_snapshot(page)
+            assert snap.loading_indicators == ["Loading data..."]
+            assert snap.elements[0].readonly is True
+            assert snap.elements[1].checked is True
+            assert "readonly" in snap.untrusted_prompt_view
+            assert "checked=true" in snap.untrusted_prompt_view
+            assert "Loading Indicators: Loading data..." in snap.untrusted_prompt_view
+        finally:
+            await browser.close()
+
+
+async def test_agent_recovers_from_disabled_click_and_uses_fill_form(tmp_path: Path) -> None:
+    html = """<!doctype html><html><body>
+    <input id="u" placeholder="User">
+    <input id="p" type="password" placeholder="Pass">
+    <button id="go" disabled onclick="document.getElementById('out').textContent='OK'">Submit</button>
+    <div id="out"></div>
+    <script>
+      const sync = () => {
+        const ok = document.getElementById('u').value === 'alice' && document.getElementById('p').value === 'pw1';
+        document.getElementById('go').disabled = !ok;
+      };
+      document.getElementById('u').addEventListener('input', sync);
+      document.getElementById('p').addEventListener('input', sync);
+    </script>
+    </body></html>"""
+
+    class _Handler(SimpleHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    (tmp_path / "form.html").write_text(html, encoding="utf-8")
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(_Handler, directory=str(tmp_path)))
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        decisions = [
+            # Step 1: accidentally click disabled Submit -> immediate recoverable warning, no 8s hang
+            BrowserDecision(thought="Try submit", action="click", element_id=3),
+            # Step 2: accidentally emit __TEST_PASSWORD__ with no runtime_password -> recoverable warning
+            BrowserDecision(
+                thought="Fill form with sentinel",
+                action="fill_form",
+                fields=[
+                    {"element_id": 1, "text_value": "alice"},
+                    {"element_id": 2, "text_value": "__TEST_PASSWORD__"},
+                ],
+            ),
+            # Step 3: fill_form with explicit password + deviation note
+            BrowserDecision(
+                thought="Fill both fields with explicit password",
+                action="fill_form",
+                fields=[
+                    {"element_id": 1, "text_value": "alice"},
+                    {"element_id": 2, "text_value": "pw1"},
+                ],
+                deviation_note="Submit button stays disabled until both fields are non-empty",
+            ),
+            # Step 4: click now-enabled Submit
+            BrowserDecision(thought="Click enabled submit", action="click", element_id=3),
+            # Step 5: finish
+            BrowserDecision(
+                thought="Verified OK",
+                action="finish",
+                outcome="test_passed",
+                evidence_summary="Output shows OK after Submit.",
+            ),
+        ]
+
+        class _Scripted:
+            def with_structured_output(self, _schema: Any) -> _Scripted:
+                return self
+
+            async def ainvoke(self, _msgs: list[BaseMessage]) -> BrowserDecision:
+                return decisions.pop(0)
+
+        agent = PlaywrightBrowserAgent(llm_factory=lambda **_: _Scripted(), artifacts_dir=tmp_path / "art")
+        res = await agent.run(
+            BrowserRunRequest(
+                test_id="TC-RECOVER",
+                navigation_goal="Fill User 'alice' and Pass 'pw1' and submit.",
+                expected_observable_assertion="Output shows OK.",
+                start_url=f"http://127.0.0.1:{srv.server_address[1]}/form.html",
+            )
+        )
+        assert res.outcome == "test_passed"
+        assert res.steps_taken == 5
+        assert "is disabled" in (res.trajectory[0].warning or "")
+        assert "No runtime password" in (res.trajectory[1].warning or "")
+        assert res.deviation_notes == ["Submit button stays disabled until both fields are non-empty"]
+        assert "pw1" not in str(res.model_dump(mode="json"))
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+async def test_playbook_and_site_memory_db_persistence(tmp_path: Path) -> None:
+    from app.browser.playbook import SitePlaybook
+    from app.browser.schemas import BrowserRunResult
+    from app.core.db import SitDatabase
+
+    pb = SitePlaybook("https://example.com", initial_notes=["Login button is labeled Sign in"])
+    assert pb.snapshot_notes() == ["Login button is labeled Sign in"]
+    res = BrowserRunResult(
+        run_id="r1",
+        test_id="TC-1",
+        persona="guest",
+        outcome="test_passed",
+        steps_taken=2,
+        max_steps=15,
+        evidence_summary="ok",
+        deviation_notes=["Add button is labeled Tambah", "Action timed out on #x"],
+    )
+    reusable = pb.extract_reusable_notes(res)
+    assert reusable == ["Add button is labeled Tambah"]
+    added = pb.record_notes(reusable)
+    assert added == ["Add button is labeled Tambah"]
+
+    db = SitDatabase(tmp_path / "test.db")
+    await db.init()
+    count = await db.upsert_site_memory("https://example.com", added)
+    assert count == 1
+    rows = await db.list_site_memory("https://example.com")
+    assert len(rows) == 1 and rows[0]["note"] == "Add button is labeled Tambah"
+    deleted = await db.clear_site_memory("https://example.com")
+    assert deleted == 1
+    assert await db.list_site_memory() == []
+

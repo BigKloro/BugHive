@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterable
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from app.browser.schemas import ActionType, InteractiveElement
@@ -85,6 +85,17 @@ def validate_allowed_url(
     return parsed.hostname.lower() in normalized_allowed
 
 
+def origin_for_url(url: str) -> str:
+    """Return normalized `scheme://netloc` origin for an http(s) URL, or empty string."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return ""
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"} or parsed.username or parsed.password or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+
+
 def _passes_luhn(digits: str) -> bool:
     """Return True if an all-digit string satisfies the Luhn checksum."""
     if not digits.isdigit() or not (13 <= len(digits) <= 19):
@@ -137,6 +148,20 @@ def check_payment_safety(
         return False
 
     return not (action == "click" and bool(descriptor) and bool(_PAYMENT_SUBMIT_RE.search(descriptor)))
+
+
+def check_fill_form_safety(
+    fields: Iterable[Any],
+    elements_by_id: dict[int, InteractiveElement],
+) -> bool:
+    """Validate every field in a batched `fill_form` action against payment safety rules."""
+    for item in fields:
+        el_id = getattr(item, "element_id", None)
+        val = getattr(item, "text_value", None)
+        target = elements_by_id.get(el_id) if el_id is not None else None
+        if not check_payment_safety("fill", val, target):
+            return False
+    return True
 
 
 def wrap_untrusted_page_data(raw_text: str) -> str:

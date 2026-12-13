@@ -25,10 +25,14 @@ from app.agents.graph import stream_test_generation
 from app.agents.nodes import regenerate_single_test_case
 from app.agents.schemas import Severity, SpecNote
 from app.browser.agent import PlaywrightBrowserAgent, stream_parallel_suite
+from app.browser.guardrails import origin_for_url
+from app.browser.playbook import SitePlaybook
 from app.browser.schemas import BrowserRunRequest
 from app.core.cli_llm import create_cli_model
 from app.core.config import (
     ModelPairingConfig,
+    PresetId,
+    get_demo_presets,
     get_provider_catalog,
     get_settings,
     is_provider_available,
@@ -146,7 +150,7 @@ def _check_http_url(value: str) -> str:
 
 class RunCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
-    preset: Literal["saucedemo", "custom"] = "custom"
+    preset: PresetId = "custom"
     target_url: str | None = None
     extra_allowed_hosts: list[str] = Field(default_factory=list)
     pasted_spec: str = ""
@@ -164,7 +168,7 @@ class RunCreate(BaseModel):
 
 class RunUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
-    preset: Literal["saucedemo", "custom"] | None = None
+    preset: PresetId | None = None
     target_url: str | None = None
     extra_allowed_hosts: list[str] | None = None
     pasted_spec: str | None = None
@@ -334,6 +338,11 @@ def providers() -> dict[str, object]:
     return get_provider_catalog()
 
 
+@app.get("/api/presets")
+def presets() -> dict[str, dict[str, object]]:
+    return get_demo_presets()
+
+
 # ---------------------------------------------------------------- integrations (Jira, PDF, Google)
 
 
@@ -376,6 +385,32 @@ def google_oauth_callback(
 def post_google_disconnect() -> dict[str, bool]:
     disconnect_google()
     return {"disconnected": True}
+
+
+@app.get("/api/site-memory")
+async def get_site_memory(db: DbDep, origin: str | None = None) -> dict[str, Any]:
+    rows = await db.list_site_memory(origin=origin)
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        grouped.setdefault(row["origin"], []).append(
+            {
+                "note": row["note"],
+                "hits": row["hits"],
+                "updated_at": row["updated_at"],
+            }
+        )
+    return {
+        "origins": [
+            {"origin": orig, "notes": notes}
+            for orig, notes in grouped.items()
+        ]
+    }
+
+
+@app.delete("/api/site-memory")
+async def delete_site_memory(db: DbDep, origin: str | None = None) -> dict[str, int]:
+    deleted = await db.clear_site_memory(origin=origin)
+    return {"deleted": deleted}
 
 
 @app.get("/api/jira/issue")
@@ -456,19 +491,39 @@ async def list_runs(db: DbDep) -> list[dict[str, Any]]:
     return await db.list_runs()
 
 
+def _merge_hosts(*groups: list[str]) -> list[str]:
+    merged: list[str] = []
+    for grp in groups:
+        for host in grp:
+            h = host.strip()
+            if h and h not in merged:
+                merged.append(h)
+    return merged
+
+
 @app.post("/api/runs", status_code=201)
 async def create_run(body: RunCreate, db: DbDep) -> dict[str, Any]:
     settings = get_settings()
-    if body.preset == "saucedemo":
-        target_url = settings.saucedemo_base_url
+    demo_presets = get_demo_presets(settings)
+    extra_hosts = list(body.extra_allowed_hosts)
+    if body.preset in demo_presets:
+        preset_cfg = demo_presets[body.preset]
+        target_url = str(preset_cfg["url"])
+        preset_hosts = [str(h) for h in preset_cfg["extra_allowed_hosts"]]  # type: ignore[attr-defined]
+        extra_hosts = _merge_hosts(preset_hosts, extra_hosts)
     elif body.target_url:
         target_url = body.target_url
     else:
         raise HTTPException(status_code=422, detail="target_url is required for custom runs.")
     pairing = body.model_pairing or settings.default_model_pairing()
-    payload = body.model_dump(exclude={"target_url", "model_pairing"})
+    payload = body.model_dump(exclude={"target_url", "model_pairing", "extra_allowed_hosts"})
     return await db.create_run(
-        {**payload, "target_url": target_url, "model_pairing": pairing.model_dump(mode="json")}
+        {
+            **payload,
+            "target_url": target_url,
+            "extra_allowed_hosts": extra_hosts,
+            "model_pairing": pairing.model_dump(mode="json"),
+        }
     )
 
 
@@ -482,8 +537,16 @@ async def update_run(run_id: str, body: RunUpdate, db: DbDep) -> dict[str, Any]:
     run = await _require_run(db, run_id)
     _require_idle(run)
     fields = body.model_dump(exclude_unset=True, exclude_none=True, mode="json")
-    if fields.get("preset") == "saucedemo":
-        fields["target_url"] = get_settings().saucedemo_base_url
+    demo_presets = get_demo_presets(get_settings())
+    preset = fields.get("preset")
+    if preset in demo_presets:
+        preset_cfg = demo_presets[preset]
+        fields["target_url"] = str(preset_cfg["url"])
+        preset_hosts = [str(h) for h in preset_cfg["extra_allowed_hosts"]]  # type: ignore[attr-defined]
+        base_hosts = fields.get("extra_allowed_hosts")
+        if base_hosts is None:
+            base_hosts = run["extra_allowed_hosts"]
+        fields["extra_allowed_hosts"] = _merge_hosts(preset_hosts, list(base_hosts))
     await db.update_run_fields(run_id, **fields)
     return await _require_run(db, run_id)
 
@@ -667,6 +730,19 @@ async def execute_test_cases(
     await db.update_run_fields(run_id, status="executing")
     run_artifacts_dir = artifacts_dir / run_id
 
+    run_origin = origin_for_url(run["target_url"])
+    playbook: SitePlaybook | None = None
+    if run_origin:
+        persisted = await db.list_site_memory(origin=run_origin)
+        playbook = SitePlaybook(
+            run_origin,
+            initial_notes=[row["note"] for row in persisted],
+        )
+
+    async def _persist_playbook(new_notes: list[str]) -> None:
+        if run_origin and new_notes:
+            await db.upsert_site_memory(run_origin, new_notes)
+
     async def _stream() -> AsyncIterator[str]:
         events = list(run["swarm_events"])
         started_at: dict[str, str] = {}
@@ -676,6 +752,8 @@ async def execute_test_cases(
             requests,
             agent_factory=lambda: agent_builder(run_artifacts_dir),
             concurrency=effective_concurrency(pairing.provider, body.concurrency),
+            playbook=playbook,
+            on_playbook_update=_persist_playbook if playbook is not None else None,
         )
         try:
             async with aclosing(suite) as stream:

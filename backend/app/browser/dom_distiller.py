@@ -13,7 +13,7 @@ from PIL import Image, ImageDraw
 from playwright.async_api import Page
 
 from app.browser.guardrails import REDACTED_PASSWORD_TOKEN, wrap_untrusted_page_data
-from app.browser.schemas import InteractiveElement, PageSnapshot
+from app.browser.schemas import InteractiveElement, NetworkEvent, PageSnapshot
 from app.core.config import get_settings
 
 _DOM_DISTILLER_JS = r"""
@@ -28,7 +28,7 @@ _DOM_DISTILLER_JS = r"""
   };
 
   const isVisible = (el) => {
-    if (!el || el.disabled) return false;
+    if (!el) return false;
     if (el.tagName === 'INPUT' && (el.getAttribute('type') || '').toLowerCase() === 'hidden') {
       return false;
     }
@@ -113,6 +113,12 @@ _DOM_DISTILLER_JS = r"""
 
     const idNum = nextId++;
     el.setAttribute('data-qa-agent-id', String(idNum));
+    const isDisabled = Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true');
+    const isReadonly = Boolean(el.readOnly || el.getAttribute('aria-readonly') === 'true');
+    const isChecked = (inputType === 'checkbox' || inputType === 'radio') ? Boolean(el.checked) : null;
+    const validationMsg = (typeof el.validationMessage === 'string' && el.validationMessage.trim())
+      ? cleanText(el.validationMessage, 140)
+      : null;
 
     elements.push({
       element_id: idNum,
@@ -133,8 +139,23 @@ _DOM_DISTILLER_JS = r"""
         width: Math.round(rect.width * 10) / 10,
         height: Math.round(rect.height * 10) / 10,
       },
+      disabled: isDisabled,
+      readonly: isReadonly,
+      checked: isChecked,
+      validation_message: validationMsg,
     });
   }
+
+  const loadingIndicators = [];
+  const seenLoaders = new Set();
+  document.querySelectorAll('[aria-busy="true"], [role="progressbar"], .spinner, .loading, .skeleton').forEach((el) => {
+    if (!isVisible(el) || loadingIndicators.length >= 5) return;
+    const label = cleanText(el.getAttribute('aria-label') || el.textContent || el.className || 'loading', 80) || 'loading';
+    if (!seenLoaders.has(label)) {
+      seenLoaders.add(label);
+      loadingIndicators.push(label);
+    }
+  });
 
   const headings = [];
   const seenHeadings = new Set();
@@ -241,6 +262,7 @@ _DOM_DISTILLER_JS = r"""
     cart_badge: cartBadge,
     inventory_summary: inventorySummary,
     summary_totals: summaryTotals,
+    loading_indicators: loadingIndicators,
   };
 }
 """
@@ -269,6 +291,10 @@ def _compute_dom_hash(
                 "text": el.text,
                 "value": REDACTED_PASSWORD_TOKEN if el.input_type == "password" and el.value else el.value,
                 "card_context": el.card_context,
+                "disabled": el.disabled,
+                "readonly": el.readonly,
+                "checked": el.checked,
+                "validation_message": el.validation_message,
             }
             for el in elements
         ],
@@ -296,12 +322,18 @@ def _build_prompt_view(
     inventory_summary: list[dict[str, str]],
     summary_totals: dict[str, str],
     console_errors: list[str],
+    recent_network: list[NetworkEvent],
+    non_get_request_count: int,
+    loading_indicators: list[str],
     elements: list[InteractiveElement],
 ) -> str:
     lines: list[str] = [
         f"URL: {url} (path: {url_path})",
         f"Title: {title}",
+        f"Non-GET Requests Sent: {non_get_request_count}",
     ]
+    if loading_indicators:
+        lines.append("Loading Indicators: " + " | ".join(loading_indicators))
     if cart_badge is not None:
         lines.append(f"Cart Badge: {cart_badge}")
     if headings:
@@ -326,6 +358,10 @@ def _build_prompt_view(
         lines.append(f"Console Errors ({len(console_errors)}):")
         for err in console_errors[-5:]:
             lines.append(f"  - {err[:180]}")
+    if recent_network:
+        lines.append(f"Recent Network Events (last {min(len(recent_network), 8)}):")
+        for net in recent_network[-8:]:
+            lines.append(f"  - {net.method} {net.path} -> {net.status}")
 
     lines.append("Interactive Elements:")
     for el in elements:
@@ -344,6 +380,14 @@ def _build_prompt_view(
             attrs.append(f"aria='{el.aria_label}'")
         if el.card_context:
             attrs.append(f"context='{el.card_context}'")
+        if el.disabled:
+            attrs.append("disabled")
+        if el.readonly:
+            attrs.append("readonly")
+        if el.checked is not None:
+            attrs.append(f"checked={'true' if el.checked else 'false'}")
+        if el.validation_message:
+            attrs.append(f"validation='{el.validation_message}'")
         if el.value:
             val_display = REDACTED_PASSWORD_TOKEN if el.input_type == "password" else el.value
             attrs.append(f"value='{val_display}'")
@@ -361,6 +405,8 @@ def _build_prompt_view(
 async def capture_page_snapshot(
     page: Page,
     console_errors: list[str] | None = None,
+    recent_network: list[NetworkEvent] | None = None,
+    non_get_request_count: int = 0,
 ) -> PageSnapshot:
     """Capture a generalized, prompt-safe DOM snapshot from the live Playwright page."""
     raw: dict[str, Any] = await page.evaluate(_DOM_DISTILLER_JS)
@@ -377,7 +423,9 @@ async def capture_page_snapshot(
     cart_badge = raw.get("cart_badge")
     inventory_summary = [dict(item) for item in raw.get("inventory_summary", [])]
     summary_totals = {str(k): str(v) for k, v in raw.get("summary_totals", {}).items()}
+    loading_indicators = [str(x) for x in raw.get("loading_indicators", [])]
     errors = list(console_errors or [])
+    net_events = list(recent_network or [])
     title = str(raw.get("title", ""))
 
     dom_hash = _compute_dom_hash(
@@ -399,6 +447,9 @@ async def capture_page_snapshot(
         inventory_summary=inventory_summary,
         summary_totals=summary_totals,
         console_errors=errors,
+        recent_network=net_events,
+        non_get_request_count=non_get_request_count,
+        loading_indicators=loading_indicators,
         elements=elements,
     )
 
@@ -415,6 +466,9 @@ async def capture_page_snapshot(
         inventory_summary=inventory_summary,
         summary_totals=summary_totals,
         console_errors=errors,
+        recent_network=net_events,
+        non_get_request_count=non_get_request_count,
+        loading_indicators=loading_indicators,
         untrusted_prompt_view=untrusted_view,
     )
 

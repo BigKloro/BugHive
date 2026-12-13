@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import type { CreateRunRequest, Preset, ProviderCatalog } from "@/types/api";
+import { PRESET_OPTIONS, PRESETS } from "@/lib/presets";
 import { BarNote, PageFrame, prefs, Segmented } from "@/components/ui";
 
 interface Props {
@@ -18,24 +19,25 @@ export default function NewRun({ catalog, busy, error, onDismissError, onCreate,
   const [preset, setPreset] = useState<Preset>("saucedemo");
   const [url, setUrl] = useState("");
 
+  const meta = PRESETS[preset];
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
     if (!catalog) return;
     const req: CreateRunRequest = {
-      title: title.trim() || (preset === "saucedemo" ? "SwagLabs SIT run" : "SIT run"),
+      title: title.trim() || meta.defaultTitle,
       preset,
-      extra_allowed_hosts: [],
+      extra_allowed_hosts: [...meta.extraAllowedHosts],
       pasted_spec: "",
       use_rag: false,
       feature_query: "",
-      persona: "standard_user",
+      persona: meta.defaultPersona,
       model_pairing: prefs.defaultPairing(catalog.default_pairing),
     };
     if (preset === "custom") req.target_url = url.trim();
     onCreate(req);
   };
 
-  const urlOk = preset === "saucedemo" || /^https?:\/\/\S+/.test(url.trim());
+  const urlOk = preset !== "custom" || /^https?:\/\/\S+/.test(url.trim());
 
   return (
     <PageFrame
@@ -64,14 +66,14 @@ export default function NewRun({ catalog, busy, error, onDismissError, onCreate,
             </label>
             <span className="d">Shown in the sidebar.</span>
           </div>
-          <input id="nr-title" className="field sm:w-72" value={title} maxLength={200} placeholder="e.g. Checkout release 2.4" onChange={(e) => setTitle(e.target.value)} />
+          <input id="nr-title" className="field sm:w-72" value={title} maxLength={200} placeholder={`e.g. ${meta.defaultTitle}`} onChange={(e) => setTitle(e.target.value)} />
         </div>
         <div className="row">
           <div>
             <span className="t">Target</span>
-            <span className="d">The demo store, or a site you own.</span>
+            <span className="d">{meta.hint}</span>
           </div>
-          <Segmented label="Target" options={[["saucedemo", "SauceDemo demo"], ["custom", "Custom URL"]] as const} value={preset} onChange={setPreset} />
+          <Segmented label="Target" options={PRESET_OPTIONS} value={preset} onChange={setPreset} />
         </div>
         {preset === "custom" && (
           <div className="row">

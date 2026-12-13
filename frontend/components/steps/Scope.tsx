@@ -3,20 +3,9 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import type { CreateRunRequest, ModelPairing, Preset, ProviderCatalog, Run, RunUpdate, SpecNote } from "@/types/api";
 import { api } from "@/lib/api";
+import { PRESET_OPTIONS, PRESETS } from "@/lib/presets";
 import ModelPairingPicker from "@/components/ModelPairingPicker";
 import { BarNote, errorMessage, Icon, PageFrame, Segmented, Switch } from "@/components/ui";
-
-const SAMPLE_SPEC = `# REQ-LOGIN-01 Login
-A registered user can sign in with a valid username and password and lands on the product list.
-Invalid credentials show an inline error message and keep the user on the login page.
-
-# REQ-CART-01 Cart
-Adding a product increments the cart badge. Removing it decrements the badge.
-
-# REQ-CHECKOUT-01 Checkout information
-Checkout requires first name, last name and postal code; a missing field shows a validation error.`;
-
-const PERSONAS = ["standard_user", "locked_out_user", "problem_user", "error_user", "performance_glitch_user"];
 
 // Mirrors backend/app/rag/schemas.py parse_pasted_spec: one requirement per non-empty section.
 const REQ_ID = /\b((?:REQ|PRD|US|SPEC|VAL|POL|BUG|FR|NFR)-[A-Z0-9]+(?:-[A-Z0-9]+)?)\b/i;
@@ -310,14 +299,29 @@ export default function Scope({
           <div className="row">
             <div>
               <span className="t">Site</span>
-              <span className="d">Browser runners stay on this site&apos;s origin.</span>
+              <span className="d">{PRESETS[d.preset].hint}</span>
             </div>
             <Segmented
               label="Site"
-              options={[["saucedemo", "SauceDemo demo"], ["custom", "Custom URL"]] as const}
+              options={PRESET_OPTIONS}
               value={d.preset}
-              onChange={(v) => change({ preset: v, ...(v === "custom" ? { target_url: d.target_url } : {}) })}
-              disabled={locked ? ["saucedemo", "custom"] : []}
+              onChange={(v) => {
+                const nextMeta = PRESETS[v];
+                const prevDefaults = new Set(Object.values(PRESETS).map((p) => p.defaultPersona));
+                const nextPersona =
+                  nextMeta.personas.length > 0 && !nextMeta.personas.includes(d.persona)
+                    ? nextMeta.defaultPersona
+                    : prevDefaults.has(d.persona)
+                      ? nextMeta.defaultPersona
+                      : d.persona;
+                change({
+                  preset: v,
+                  persona: nextPersona,
+                  hosts: nextMeta.extraAllowedHosts.join(", "),
+                  ...(v === "custom" ? { target_url: d.target_url } : {}),
+                });
+              }}
+              disabled={locked ? PRESET_OPTIONS.map(([id]) => id) : []}
             />
           </div>
           {d.preset === "custom" && (
@@ -362,10 +366,10 @@ export default function Scope({
               </label>
               <span className="d">Default user the writers assume.</span>
             </div>
-            {d.preset === "saucedemo" ? (
+            {PRESETS[d.preset].personas.length > 1 ? (
               <select id="sc-persona" className="pick" value={d.persona} onChange={(e) => change({ persona: e.target.value })}>
-                {!PERSONAS.includes(d.persona) && <option>{d.persona}</option>}
-                {PERSONAS.map((p) => (
+                {!PRESETS[d.preset].personas.includes(d.persona) && <option>{d.persona}</option>}
+                {PRESETS[d.preset].personas.map((p) => (
                   <option key={p}>{p}</option>
                 ))}
               </select>
@@ -398,7 +402,7 @@ export default function Scope({
               {importBusy === "prd" ? "Importing PRD…" : "Import PRD (.pdf / .md)"}
             </button>
             {!d.pasted_spec.trim() && (
-              <button type="button" className="ghost sm" onClick={() => change({ pasted_spec: SAMPLE_SPEC })}>
+              <button type="button" className="ghost sm" onClick={() => change({ pasted_spec: PRESETS[d.preset].sampleSpec })}>
                 Insert sample spec
               </button>
             )}
