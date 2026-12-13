@@ -15,9 +15,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 CLIProvider = Literal["claude_code", "agy"]
 ModelRole = Literal["worker", "reviewer", "browser", "signoff"]
 
+_CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# "model:effort" ids become `--model model --effort effort`; a bare id keeps the CLI default effort.
 CLAUDE_CODE_MODELS: tuple[dict[str, str], ...] = (
-    {"id": "sonnet", "label": "Claude Sonnet (Balanced)"},
-    {"id": "opus", "label": "Claude Opus (Deep Review)"},
+    {"id": "sonnet", "label": "Claude Sonnet (Default effort)"},
+    *({"id": f"sonnet:{e}", "label": f"Claude Sonnet ({e.capitalize()})"} for e in _CLAUDE_EFFORTS),
+    {"id": "opus", "label": "Claude Opus (Default effort)"},
+    *({"id": f"opus:{e}", "label": f"Claude Opus ({e.capitalize()})"} for e in _CLAUDE_EFFORTS),
     {"id": "haiku", "label": "Claude Haiku (Fast)"},
 )
 

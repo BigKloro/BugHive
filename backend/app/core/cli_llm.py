@@ -66,11 +66,13 @@ def _build_claude_args(model: str, schema: dict[str, Any] | None) -> list[str]:
     exe = shutil.which("claude")
     if exe is None:
         raise RuntimeError("Provider 'claude_code' requires the `claude` CLI on PATH, logged in.")
+    model, _, effort = model.partition(":")  # "sonnet:high" -> --model sonnet --effort high
     args = [
         exe,
         "-p",
         "--model",
         model,
+        *(["--effort", effort] if effort else []),
         "--output-format",
         "json",
         "--system-prompt",
