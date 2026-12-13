@@ -59,12 +59,21 @@ class WriterOutput(BaseModel):
     latency_ms: float = 0.0
 
 
+class SpecNote(BaseModel):
+    """Assumption, ambiguity, correction, or source note surfaced during spec/test review."""
+
+    kind: Literal["assumption", "ambiguity", "correction", "source"]
+    label: str
+    detail: str
+
+
 class ReviewLLMOutput(BaseModel):
     """Structured LLM verdict returned by the QA Reviewer agent."""
 
     passed: bool
     feedback: str = ""
     issues: list[str] = Field(default_factory=list)
+    spec_notes: list[SpecNote] = Field(default_factory=list)
 
 
 class ReviewVerdict(BaseModel):
@@ -74,6 +83,7 @@ class ReviewVerdict(BaseModel):
     passed: bool
     feedback: str = ""
     issues: list[str] = Field(default_factory=list)
+    spec_notes: list[SpecNote] = Field(default_factory=list)
     attempt_evaluated: int = 1
 
 
@@ -111,6 +121,7 @@ class SwarmState(TypedDict, total=False):
     revisions: dict[WriterDim, int]
     pending_revisions: list[WriterDim]
     final_test_cases: list[dict[str, Any]]
+    spec_notes: list[dict[str, Any]]
 
 
 class WriterTask(TypedDict, total=False):

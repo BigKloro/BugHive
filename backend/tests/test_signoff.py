@@ -6,7 +6,7 @@ from typing import Any
 
 from langchain_core.runnables import RunnableLambda
 
-from app.signoff.generator import compute_signoff_facts, generate_signoff_report
+from app.signoff.generator import compute_signoff_facts, generate_signoff_report, render_markdown
 
 
 def _case(n: int, severity: str = "high", approved: bool = True, reqs: list[str] | None = None) -> dict[str, Any]:
@@ -225,3 +225,20 @@ def test_partially_run_requirement_is_not_an_uncovered_gap() -> None:
     assert facts["rtm"][0]["status"] == "NOT_RUN"
     assert [g["test_id"] for g in facts["coverage_gaps"]] == ["HP-02"]
     assert "requirement" not in facts["verdict_reason"]
+
+
+async def test_render_markdown_includes_spec_notes_before_footer() -> None:
+    run = _run([_case(1, reqs=["REQ-1"])], [_exec(1, "test_passed")], ["REQ-1"])
+    run["spec_notes"] = [
+        {"kind": "assumption", "label": "Currency format", "detail": "Assumed USD ($) pricing display."},
+        {"kind": "ambiguity", "label": "Lockout threshold", "detail": "Spec omits max failed login attempts."},
+    ]
+    report = await generate_signoff_report(run, llm_factory=lambda *_a: (_ for _ in ()).throw(RuntimeError("offline")))
+    md = render_markdown(run, report)
+    assert "## Spec Assumptions & Ambiguities" in md
+    assert "- **[assumption] Currency format:** Assumed USD ($) pricing display." in md
+    assert "- **[ambiguity] Lockout threshold:** Spec omits max failed login attempts." in md
+    assert md.index("## Spec Assumptions & Ambiguities") < md.index("\n---\n")
+
+    run_no_notes = _run([_case(1, reqs=["REQ-1"])], [_exec(1, "test_passed")], ["REQ-1"])
+    assert "## Spec Assumptions & Ambiguities" not in render_markdown(run_no_notes, report)

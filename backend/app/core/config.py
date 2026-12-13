@@ -95,6 +95,28 @@ class Settings(BaseSettings):
 
     saucedemo_base_url: str = "https://www.saucedemo.com"
 
+    jira_base_url: str = ""
+    jira_email: str = ""
+    jira_api_token: str = ""
+
+    google_oauth_client_secrets: str = ""
+    google_service_account_file: str = ""
+    google_drive_folder_id: str = ""
+    google_token_path: str = "storage/google_token.json"
+
+    @property
+    def jira_enabled(self) -> bool:
+        return bool(
+            self.jira_base_url.strip()
+            and self.jira_email.strip()
+            and self.jira_api_token.strip()
+        )
+
+    @property
+    def resolved_google_token_path(self) -> Path:
+        path = Path(self.google_token_path)
+        return path if path.is_absolute() else PROJECT_ROOT / path
+
     @property
     def project_root(self) -> Path:
         return PROJECT_ROOT

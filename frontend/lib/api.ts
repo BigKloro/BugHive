@@ -1,11 +1,16 @@
 import type {
   CreateRunRequest,
   ExecuteRequest,
+  ExportMeta,
+  GoogleSheetsExportResponse,
   HealthResponse,
   IngestDemoResponse,
+  JiraIssueResponse,
+  PdfImportResponse,
   ProviderCatalog,
   Run,
   RunSummary,
+  RunUpdate,
   SearchRequest,
   SearchResponse,
   SignOffReport,
@@ -36,6 +41,61 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   });
   if (!res.ok) throw new Error(await errorDetail(res));
   if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export function filenameFromContentDisposition(header: string | null, fallback: string): string {
+  if (!header) return fallback;
+  const star = /filename\*=UTF-8''([^;\r\n]+)/i.exec(header);
+  if (star?.[1]) {
+    try {
+      const decoded = decodeURIComponent(star[1].trim().replace(/^["']|["']$/g, ""));
+      if (decoded) return decoded.replace(/[/\\]/g, "-");
+    } catch {
+      // fall through to standard filename=
+    }
+  }
+  const plain = /filename="?([^";\r\n]+)"?/i.exec(header);
+  if (plain?.[1]) {
+    const cleaned = plain[1].trim().replace(/[/\\]/g, "-");
+    if (cleaned) return cleaned;
+  }
+  return fallback;
+}
+
+export function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function requestBlob(path: string, body: unknown, fallbackFilename: string): Promise<{ blob: Blob; filename: string }> {
+  const res = await fetch(API_BASE + path, {
+    method: "POST",
+    cache: "no-store",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(await errorDetail(res));
+  const blob = await res.blob();
+  const filename = filenameFromContentDisposition(res.headers.get("Content-Disposition"), fallbackFilename);
+  return { blob, filename };
+}
+
+async function uploadFile<T>(path: string, file: File): Promise<T> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(API_BASE + path, {
+    method: "POST",
+    cache: "no-store",
+    body: form,
+  });
+  if (!res.ok) throw new Error(await errorDetail(res));
   return (await res.json()) as T;
 }
 
@@ -101,16 +161,31 @@ export const api = {
   ingestDemo: (recreate = false) => request<IngestDemoResponse>("POST", "/api/rag/ingest-demo", { recreate }),
   uploadSpec: (body: SpecUploadRequest) => request<SpecUploadResponse>("POST", "/api/rag/specs", body),
   search: (body: SearchRequest) => request<SearchResponse>("POST", "/api/rag/search", body),
+  importPdf: (file: File) => uploadFile<PdfImportResponse>("/api/specs/import-pdf", file),
+  fetchJira: (key: string) => request<JiraIssueResponse>("GET", `/api/jira/issue?key=${encodeURIComponent(key)}`),
 
   listRuns: () => request<RunSummary[]>("GET", "/api/runs"),
   createRun: (body: CreateRunRequest) => request<Run>("POST", "/api/runs", body),
   getRun: (id: string) => request<Run>("GET", `/api/runs/${id}`),
-  updateRun: (id: string, body: Partial<CreateRunRequest>) =>
-    request<Run>("PATCH", `/api/runs/${id}`, body),
+  updateRun: (id: string, body: RunUpdate) => request<Run>("PATCH", `/api/runs/${id}`, body),
   deleteRun: (id: string) => request<{ deleted: boolean }>("DELETE", `/api/runs/${id}`),
   saveTestCases: (id: string, testCases: TestCaseInput[]) =>
     request<Run>("PUT", `/api/runs/${id}/test-cases`, { test_cases: testCases }),
+  regenerateTestCase: (runId: string, caseId: string, instruction: string) =>
+    request<Run>("POST", `/api/runs/${runId}/test-cases/${caseId}/regenerate`, { instruction }),
   signoff: (id: string) => request<SignOffReport>("POST", `/api/runs/${id}/signoff`),
+
+  exportSheet: (runId: string, body: Partial<ExportMeta> & { format: "xlsx" | "csv" }) =>
+    requestBlob(`/api/runs/${runId}/export/sheet`, body, `sit-script.${body.format}`),
+  exportGoogleSheets: (runId: string, body: Partial<ExportMeta>) =>
+    request<GoogleSheetsExportResponse>("POST", `/api/runs/${runId}/export/google-sheets`, body),
+  exportSignoffDoc: (runId: string, body: Partial<ExportMeta> & { format: "pdf" | "docx" | "md" }) =>
+    requestBlob(`/api/runs/${runId}/export/signoff`, body, `sit-signoff.${body.format}`),
+  exportEvidenceDoc: (runId: string, body: Partial<ExportMeta> & { format: "docx" | "pdf"; screenshot_mode: "all" | "key" }) =>
+    requestBlob(`/api/runs/${runId}/export/evidence`, body, `sit-evidence.${body.format}`),
+
+  googleAuthUrl: () => request<{ url: string }>("GET", "/api/google/auth-url"),
+  googleDisconnect: () => request<{ disconnected: boolean }>("POST", "/api/google/disconnect"),
 
   generate: (id: string, onEvent: (ev: StreamEvent) => void, signal?: AbortSignal) =>
     postSSE(`/api/runs/${id}/generate`, {}, onEvent, signal),

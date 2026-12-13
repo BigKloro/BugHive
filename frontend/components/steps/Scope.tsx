@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import type { CreateRunRequest, ModelPairing, Preset, ProviderCatalog, Run } from "@/types/api";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import type { CreateRunRequest, ModelPairing, Preset, ProviderCatalog, Run, RunUpdate, SpecNote } from "@/types/api";
+import { api } from "@/lib/api";
 import ModelPairingPicker from "@/components/ModelPairingPicker";
-import { BarNote, Icon, PageFrame, Segmented, Switch } from "@/components/ui";
+import { BarNote, errorMessage, Icon, PageFrame, Segmented, Switch } from "@/components/ui";
 
 const SAMPLE_SPEC = `# REQ-LOGIN-01 Login
 A registered user can sign in with a valid username and password and lands on the product list.
@@ -19,6 +20,8 @@ const PERSONAS = ["standard_user", "locked_out_user", "problem_user", "error_use
 
 // Mirrors backend/app/rag/schemas.py parse_pasted_spec: one requirement per non-empty section.
 const REQ_ID = /\b((?:REQ|PRD|US|SPEC|VAL|POL|BUG|FR|NFR)-[A-Z0-9]+(?:-[A-Z0-9]+)?)\b/i;
+const JIRA_HEADING_ID = /^([A-Z][A-Z0-9]{1,9}-\d+)\b/;
+
 export function detectRequirements(spec: string): string[] {
   const text = spec.trim();
   if (!text) return [];
@@ -38,7 +41,11 @@ export function detectRequirements(spec: string): string[] {
   const seen = new Set<string>();
   let seq = 1;
   return list.map(([h, b]) => {
-    let id = REQ_ID.exec(`${h} ${b.slice(0, 120)}`)?.[1].toUpperCase() ?? "";
+    let id =
+      REQ_ID.exec(h)?.[1].toUpperCase() ??
+      JIRA_HEADING_ID.exec(h.trim())?.[1].toUpperCase() ??
+      REQ_ID.exec(b.slice(0, 120))?.[1].toUpperCase() ??
+      "";
     if (!id || seen.has(id)) {
       while (seen.has((id = `SPEC-${String(seq).padStart(2, "0")}`))) seq += 1;
     }
@@ -89,19 +96,39 @@ function toUpdate(p: Partial<Draft>): Partial<CreateRunRequest> {
 interface Props {
   run: Run;
   catalog: ProviderCatalog | null;
+  jiraEnabled: boolean;
   locked: boolean;
   error: string | null;
   onDismissError: () => void;
-  onPatch: (fields: Partial<CreateRunRequest>) => Promise<boolean>;
+  onPatch: (fields: RunUpdate) => Promise<boolean>;
+  onIndexed?: () => void;
   onGenerate: () => void;
   onDelete: () => void;
 }
 
-export default function Scope({ run, catalog, locked, error, onDismissError, onPatch, onGenerate, onDelete }: Props) {
+export default function Scope({
+  run,
+  catalog,
+  jiraEnabled,
+  locked,
+  error,
+  onDismissError,
+  onPatch,
+  onIndexed,
+  onGenerate,
+  onDelete,
+}: Props) {
   const [d, setDraft] = useState<Draft>(() => fromRun(run));
   const [edited, setEdited] = useState(false);
   const [save, setSave] = useState<"saved" | "saving" | "error">("saved");
-  const pending = useRef<Partial<CreateRunRequest>>({});
+  const [importBusy, setImportBusy] = useState<"prd" | "jira" | "index" | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [importedMeta, setImportedMeta] = useState<{ title: string; charCount: number } | null>(null);
+  const [jiraKey, setJiraKey] = useState("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const pending = useRef<RunUpdate>({});
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const flush = async (): Promise<boolean> => {
@@ -130,8 +157,102 @@ export default function Scope({ run, catalog, locked, error, onDismissError, onP
     timer.current = setTimeout(() => void flushRef.current(), 700);
   };
 
+  const handlePrdFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportError(null);
+    setImportWarnings([]);
+    setImportNotice(null);
+    setImportBusy("prd");
+    try {
+      if (file.name.toLowerCase().endsWith(".pdf") || file.type === "application/pdf") {
+        const res = await api.importPdf(file);
+        change({ pasted_spec: res.markdown });
+        setImportedMeta({ title: res.title || file.name.replace(/\.pdf$/i, ""), charCount: res.char_count });
+        setImportWarnings(res.warnings);
+        setImportNotice(`Imported ${res.filename} (${res.page_count} page${res.page_count === 1 ? "" : "s"}, ${res.char_count.toLocaleString()} chars).`);
+      } else {
+        const text = await file.text();
+        change({ pasted_spec: text });
+        const stem = file.name.replace(/\.[^.]+$/, "");
+        setImportedMeta({ title: stem, charCount: text.length });
+        setImportNotice(`Loaded ${file.name} (${text.length.toLocaleString()} chars).`);
+      }
+    } catch (err) {
+      setImportError(errorMessage(err));
+    } finally {
+      setImportBusy(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const handleIndexLargePrd = async () => {
+    if (!d.pasted_spec.trim()) return;
+    setImportError(null);
+    setImportNotice(null);
+    setImportBusy("index");
+    try {
+      const baseTitle = importedMeta?.title || d.title || "Imported PRD";
+      const docId =
+        baseTitle
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 64) || `prd-${run.id}`;
+      const res = await api.uploadSpec({
+        doc_id: docId,
+        title: baseTitle,
+        feature_area: "prd",
+        version: "v1.0-active",
+        content: d.pasted_spec,
+      });
+      change({
+        use_rag: true,
+        feature_query: d.feature_query.trim() || baseTitle,
+      });
+      onIndexed?.();
+      setImportNotice(`Indexed "${baseTitle}" into Knowledge Base (${res.chunks_indexed} chunks) and enabled RAG.`);
+    } catch (err) {
+      setImportError(errorMessage(err));
+    } finally {
+      setImportBusy(null);
+    }
+  };
+
+  const handleJiraImport = async () => {
+    const key = jiraKey.trim();
+    if (!key) return;
+    setImportError(null);
+    setImportWarnings([]);
+    setImportNotice(null);
+    setImportBusy("jira");
+    try {
+      const res = await api.fetchJira(key);
+      change({ pasted_spec: res.markdown_spec });
+      setImportedMeta({ title: res.story_title || res.story_key, charCount: res.markdown_spec.length });
+      const sourceNote: SpecNote = {
+        kind: "source",
+        label: res.story_key,
+        detail: res.story_url ? `${res.story_title} (${res.story_url})` : res.story_title,
+      };
+      const existing = run.spec_notes ?? [];
+      const nextNotes = [
+        ...existing.filter((n) => !(n.kind === "source" && n.label === sourceNote.label)),
+        sourceNote,
+      ];
+      await onPatch({ spec_notes: nextNotes });
+      setImportWarnings(res.warnings);
+      setImportNotice(`Imported Jira story ${res.story_key}: ${res.story_title}.`);
+    } catch (err) {
+      setImportError(errorMessage(err));
+    } finally {
+      setImportBusy(null);
+    }
+  };
+
   const reqs = detectRequirements(d.pasted_spec);
   const hasCases = run.test_cases.length > 0;
+  const showRagAction = (importedMeta?.charCount ?? d.pasted_spec.length) > 20_000;
 
   const generate = async () => {
     if (await flush()) onGenerate();
@@ -142,8 +263,11 @@ export default function Scope({ run, catalog, locked, error, onDismissError, onP
       label="Step 1 of 5"
       title="Scope"
       lede="What are we testing, and against which requirements?"
-      error={error}
-      onDismissError={onDismissError}
+      error={error || importError}
+      onDismissError={() => {
+        onDismissError();
+        setImportError(null);
+      }}
       bar={
         <>
           <BarNote>
@@ -157,7 +281,7 @@ export default function Scope({ run, catalog, locked, error, onDismissError, onP
               </span>
             )}
           </BarNote>
-          <button type="button" className="primary" disabled={locked} onClick={() => void generate()}>
+          <button type="button" className="primary" disabled={locked || importBusy !== null} onClick={() => void generate()}>
             {hasCases ? "Generate again" : "Generate test cases"}
           </button>
         </>
@@ -251,20 +375,108 @@ export default function Scope({ run, catalog, locked, error, onDismissError, onP
           </div>
         </div>
 
-        <div className="flex items-end justify-between gap-3">
+        <div className="flex flex-wrap items-end justify-between gap-2">
           <h2 className="h2">
             <label htmlFor="sc-spec">Requirements</label>
           </h2>
-          {!d.pasted_spec.trim() && (
-            <button type="button" className="ghost sm mb-1.5" onClick={() => change({ pasted_spec: SAMPLE_SPEC })}>
-              Insert sample spec
+          <div className="mb-1.5 flex flex-wrap items-center gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              className="sr"
+              aria-label="Import PRD (.pdf / .md)"
+              accept=".pdf,.md,.markdown,.txt,application/pdf,text/markdown,text/plain"
+              onChange={(e) => void handlePrdFile(e)}
+            />
+            <button
+              type="button"
+              className="ghost sm"
+              disabled={locked || importBusy !== null}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Icon name="upload" size={14} />
+              {importBusy === "prd" ? "Importing PRD…" : "Import PRD (.pdf / .md)"}
             </button>
-          )}
+            {!d.pasted_spec.trim() && (
+              <button type="button" className="ghost sm" onClick={() => change({ pasted_spec: SAMPLE_SPEC })}>
+                Insert sample spec
+              </button>
+            )}
+          </div>
         </div>
         <p className="hint" id="sc-spec-hint">
-          Paste Markdown. Each heading with an ID like <code>REQ-LOGIN-01</code> becomes a traceable requirement.
+          Paste Markdown, import a PRD, or pull from Jira. Headings with an ID like <code>REQ-LOGIN-01</code> or <code>PROJ-123</code> become traceable requirements.
         </p>
+
+        {importNotice && (
+          <div className="banner ok" role="status">
+            <Icon name="check" />
+            <span className="flex-1">{importNotice}</span>
+          </div>
+        )}
+
+        {importWarnings.length > 0 && (
+          <div className="banner warn" role="status">
+            <Icon name="warn" />
+            <div className="grid flex-1 gap-1">
+              {importWarnings.map((w, i) => (
+                <span key={i}>{w}</span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {showRagAction && (
+          <div className="banner info" role="status">
+            <Icon name="sparkle" />
+            <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
+              <span>This PRD is over 20,000 characters. Index it into the Knowledge Base so the swarm retrieves relevant sections accurately.</span>
+              <button
+                type="button"
+                className="ghost sm"
+                disabled={locked || importBusy !== null}
+                onClick={() => void handleIndexLargePrd()}
+              >
+                {importBusy === "index" ? "Indexing…" : "Index into Knowledge Base & enable RAG"}
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="rows">
+          {jiraEnabled && (
+            <div className="row">
+              <div>
+                <label className="t" htmlFor="sc-jira">
+                  Import from Jira
+                </label>
+                <span className="d">Fetch issue summary and description into the spec below.</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  id="sc-jira"
+                  className="field sm:w-64"
+                  placeholder="PROJ-123 or browse URL"
+                  value={jiraKey}
+                  onChange={(e) => setJiraKey(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleJiraImport();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="ghost sm"
+                  disabled={locked || importBusy !== null || !jiraKey.trim()}
+                  onClick={() => void handleJiraImport()}
+                >
+                  {importBusy === "jira" ? "Fetching…" : "Import"}
+                </button>
+              </div>
+            </div>
+          )}
           <div className="row stack">
             <div>
               <textarea

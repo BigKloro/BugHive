@@ -19,13 +19,16 @@ from app.agents.schemas import (
     DIMENSION_PREFIX,
     ReviewLLMOutput,
     ReviewVerdict,
+    SpecNote,
     SwarmState,
+    TestCaseDraft,
     WriterBatch,
     WriterDim,
     WriterOutput,
     WriterTask,
 )
 from app.core.cli_llm import create_cli_model
+from app.core.config import ModelPairingConfig
 from app.rag.retriever import HybridRetriever
 from app.rag.schemas import RequirementSpec, parse_pasted_spec
 
@@ -35,6 +38,15 @@ _RAW_PASSWORD_RE = re.compile(
 )
 _CSS_OR_XPATH_RE = re.compile(
     r"(?:data-test\s*=|\[(?:data-test|id|class|name)\s*=|(?<![\w/])#[a-zA-Z][a-zA-Z0-9_-]*|(?<!:)//[a-zA-Z*])",
+    re.IGNORECASE,
+)
+_BARE_ASSERTION_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:ok|okay|pass(?:es|ed)?|fail(?:s|ed)?|work(?:s|ed)?|succeed(?:s|ed)?|success|done|valid|good|fine)"
+    r"|(?:(?:the|a|an)\s+)?(?:[\w-]+\s+){1,4}"
+    r"(?:works?|succeeds?|passes?|fails?|is\s+(?:ok|okay|fine|good|working|successful)|occurs?|happens?)"
+    r"(?:\s+(?:properly|correctly|successfully|normally|fine|ok|as\s+expected|without\s+(?:errors?|issues?)))?"
+    r")\s*[.!]?\s*$",
     re.IGNORECASE,
 )
 
@@ -72,6 +84,17 @@ def _format_requirements(requirements: list[RequirementSpec]) -> str:
     return "\n\n".join(blocks)
 
 
+def tidy_test_case(tc: TestCaseDraft) -> None:
+    """Normalize whitespace, trailing title periods, and duplicate req IDs in place."""
+    tc.test_id = tc.test_id.strip()
+    tc.title = tc.title.strip().rstrip(".").strip()
+    tc.persona = tc.persona.strip()
+    tc.preconditions = tc.preconditions.strip()
+    tc.navigation_goal = tc.navigation_goal.strip()
+    tc.expected_observable_assertion = tc.expected_observable_assertion.strip()
+    tc.source_req_ids = list(dict.fromkeys(rid.strip() for rid in tc.source_req_ids if rid.strip()))
+
+
 def run_sanity_checks(
     output: WriterOutput,
     requirements: list[RequirementSpec],
@@ -82,6 +105,7 @@ def run_sanity_checks(
 
     valid_req_ids = {r.req_id for r in requirements if r.req_id}
     issues: list[str] = []
+    seen_titles: set[str] = set()
     for tc in output.test_cases:
         combined = f"{tc.title} {tc.preconditions} {tc.navigation_goal} {tc.expected_observable_assertion}"
         if _RAW_PASSWORD_RE.search(combined):
@@ -90,8 +114,17 @@ def run_sanity_checks(
             issues.append(f"{tc.test_id}: leaks CSS/XPath selector; write goal-level instructions instead.")
         if len(tc.navigation_goal.strip()) < 12:
             issues.append(f"{tc.test_id}: navigation_goal is too brief to execute.")
-        if len(tc.expected_observable_assertion.strip()) < 12:
-            issues.append(f"{tc.test_id}: expected_observable_assertion is too vague.")
+        assertion = tc.expected_observable_assertion.strip()
+        if len(assertion) < 12 or _BARE_ASSERTION_RE.match(assertion):
+            issues.append(
+                f"{tc.test_id}: expected_observable_assertion is too vague or non-verifiable; "
+                "specify concrete visible text, URL, count, state, or value."
+            )
+        norm_title = " ".join(tc.title.strip().rstrip(".").lower().split())
+        if norm_title in seen_titles:
+            issues.append(f"{tc.test_id}: duplicate normalized title '{tc.title.strip()}' within batch.")
+        else:
+            seen_titles.add(norm_title)
         if valid_req_ids:
             if not tc.source_req_ids:
                 issues.append(f"{tc.test_id}: missing source_req_ids for traceability.")
@@ -194,6 +227,8 @@ async def specialist_writer_node(
         batch = raw if isinstance(raw, WriterBatch) else WriterBatch.model_validate(raw)
         if not batch.test_cases:
             raise ValueError(f"{agent_name} returned zero test cases.")
+        for tc in batch.test_cases:
+            tidy_test_case(tc)
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return {
             "writer_outputs": {
@@ -229,6 +264,8 @@ async def _review_one_dimension(
     requirements: list[RequirementSpec],
     reviewer_llm: BaseChatModel | None,
 ) -> ReviewVerdict:
+    for tc in output.test_cases:
+        tidy_test_case(tc)
     sanity_issues = run_sanity_checks(output, requirements)
     if sanity_issues or reviewer_llm is None:
         return ReviewVerdict(
@@ -244,7 +281,10 @@ async def _review_one_dimension(
         "Approve (`passed=true`) if the test cases are grounded in REQUIREMENTS, concrete enough for "
         "a browser agent to execute, and free of invented features or contradictions.\n"
         "Reject (`passed=false`) ONLY for concrete defects (ungrounded requirement claims, vague "
-        "unverifiable assertions, or impossible navigation steps) and give concise actionable feedback."
+        "unverifiable assertions, or impossible navigation steps) and give concise actionable feedback.\n"
+        "Also emit concise `spec_notes` (`kind` in 'assumption' | 'ambiguity' | 'correction', "
+        "short `label`, and concise `detail`) whenever requirements leave behavior unspecified, "
+        "contradict themselves, or require assuming UI labels or error messages."
     )
     cases_json = json.dumps([tc.model_dump(mode="json") for tc in output.test_cases], indent=2)
     human_prompt = (
@@ -256,11 +296,17 @@ async def _review_one_dimension(
         structured = reviewer_llm.with_structured_output(ReviewLLMOutput)
         raw = await _ainvoke(structured, [SystemMessage(content=system_prompt), HumanMessage(content=human_prompt)])
         parsed = raw if isinstance(raw, ReviewLLMOutput) else ReviewLLMOutput.model_validate(raw)
+        spec_notes = [
+            SpecNote(kind=n.kind, label=n.label.strip(), detail=n.detail.strip())
+            for n in parsed.spec_notes
+            if n.label.strip() and n.detail.strip()
+        ]
         return ReviewVerdict(
             dimension=output.dimension,
             passed=parsed.passed,
             feedback=parsed.feedback.strip(),
             issues=list(parsed.issues),
+            spec_notes=spec_notes,
             attempt_evaluated=output.attempt,
         )
     except Exception as exc:  # noqa: BLE001
@@ -346,7 +392,8 @@ async def finalize_suite_node(state: SwarmState) -> dict[str, Any]:
         prefix = DIMENSION_PREFIX[dim]
         seq = 1
         for tc in out.test_cases:
-            dedup_key = (tc.title.strip().lower(), tc.navigation_goal.strip().lower())
+            tidy_test_case(tc)
+            dedup_key = (tc.title.lower(), tc.navigation_goal.lower())
             if dedup_key in seen:
                 continue
             seen.add(dedup_key)
@@ -355,12 +402,12 @@ async def finalize_suite_node(state: SwarmState) -> dict[str, Any]:
                     "id": f"tc_{uuid.uuid4().hex[:10]}",
                     "test_id": f"TC-{prefix}-{seq:02d}",
                     "dimension": dim,
-                    "title": tc.title.strip(),
+                    "title": tc.title,
                     "severity": tc.severity,
-                    "persona": tc.persona.strip() or state.get("persona", "default_user"),
-                    "preconditions": tc.preconditions.strip(),
-                    "navigation_goal": tc.navigation_goal.strip(),
-                    "expected_observable_assertion": tc.expected_observable_assertion.strip(),
+                    "persona": tc.persona or state.get("persona", "default_user"),
+                    "preconditions": tc.preconditions,
+                    "navigation_goal": tc.navigation_goal,
+                    "expected_observable_assertion": tc.expected_observable_assertion,
                     "source_req_ids": list(dict.fromkeys(tc.source_req_ids)),
                     "approved": True,
                     "review_note": review_note,
@@ -368,4 +415,124 @@ async def finalize_suite_node(state: SwarmState) -> dict[str, Any]:
             )
             seq += 1
 
-    return {"final_test_cases": final_cases}
+    seen_notes: set[tuple[str, str, str]] = set()
+    spec_notes_dicts: list[dict[str, Any]] = []
+    for dim in ALL_DIMENSIONS:
+        raw_verdict = verdicts.get(dim)
+        if raw_verdict is None:
+            continue
+        verdict = (
+            raw_verdict
+            if isinstance(raw_verdict, ReviewVerdict)
+            else ReviewVerdict.model_validate(raw_verdict)
+        )
+        for note in verdict.spec_notes:
+            label = note.label.strip()
+            detail = note.detail.strip()
+            if not label or not detail:
+                continue
+            note_key = (note.kind, label.lower(), detail.lower())
+            if note_key in seen_notes:
+                continue
+            seen_notes.add(note_key)
+            spec_notes_dicts.append(
+                SpecNote(kind=note.kind, label=label, detail=detail).model_dump(mode="json")
+            )
+
+    return {"final_test_cases": final_cases, "spec_notes": spec_notes_dicts}
+
+
+async def regenerate_single_test_case(
+    *,
+    run: dict[str, Any],
+    target_case: dict[str, Any],
+    instruction: str = "",
+    llm_factory: Callable[..., BaseChatModel] = create_cli_model,
+) -> dict[str, Any]:
+    """Regenerate one existing test case with sanity-check validation and at most one retry."""
+    pairing = ModelPairingConfig.model_validate(run.get("model_pairing") or {})
+    requirements = [
+        r if isinstance(r, RequirementSpec) else RequirementSpec.model_validate(r)
+        for r in (run.get("requirements") or [])
+    ]
+    target_url = str(run.get("target_url", ""))
+    target_id = str(target_case.get("id", ""))
+    target_test_id = str(target_case.get("test_id", "TC-REGEN-01"))
+    target_dim = str(target_case.get("dimension", "happy_path"))
+
+    siblings = [
+        c
+        for c in (run.get("test_cases") or [])
+        if (target_id and str(c.get("id", "")) != target_id)
+        or (not target_id and str(c.get("test_id", "")) != target_test_id)
+    ]
+    sibling_lines = "\n".join(
+        f"- {c.get('test_id', '')} [{c.get('dimension', '')}] {c.get('title', '')}"
+        for c in siblings
+    ) or "(None)"
+
+    effective_instruction = (
+        instruction.strip()
+        or "Make navigation_goal and expected_observable_assertion sharper, concrete, and unambiguously verifiable."
+    )
+    req_ids = [r.req_id for r in requirements]
+    system_prompt = (
+        "You are a specialist QA Engineer refining a single executable SIT test case.\n"
+        "Hard rules:\n"
+        f"- Keep test_id='{target_test_id}' and dimension='{target_dim}'.\n"
+        "- NEVER put raw passwords anywhere in the test case.\n"
+        "- NEVER write CSS or XPath selectors (#id, [data-test=...], //xpath); write clear user-level actions.\n"
+        "- Cite ONLY valid REQ_IDs from REQUIREMENTS in source_req_ids.\n"
+        "- Write concrete, observable UI assertions (exact visible text, URL change, count, total, or error message).\n"
+        "- Do NOT duplicate any sibling test case title or scenario listed below."
+    )
+    base_human_prompt = (
+        f"Target URL: {target_url}\n"
+        f"Valid REQ_IDs: {req_ids}\n\n"
+        f"REQUIREMENTS:\n{_format_requirements(requirements)}\n\n"
+        f"TARGET CASE TO REGENERATE:\n{json.dumps(target_case, indent=2)}\n\n"
+        f"SIBLING TEST CASES (do not duplicate):\n{sibling_lines}\n\n"
+        f"INSTRUCTION:\n{effective_instruction}"
+    )
+
+    llm = llm_factory(role="worker", pairing=pairing)
+    structured = llm.with_structured_output(TestCaseDraft)
+
+    violations: list[str] = []
+    draft: TestCaseDraft | None = None
+    for attempt in (1, 2):
+        prompt = base_human_prompt
+        if violations:
+            prompt += "\n\nFIX THESE VALIDATION VIOLATIONS:\n" + "\n".join(f"- {v}" for v in violations)
+        raw = await _ainvoke(structured, [SystemMessage(content=system_prompt), HumanMessage(content=prompt)])
+        candidate = raw if isinstance(raw, TestCaseDraft) else TestCaseDraft.model_validate(raw)
+        tidy_test_case(candidate)
+        wrapper = WriterOutput(
+            dimension=candidate.dimension,
+            agent_name="case-regenerator",
+            status="ok",
+            attempt=attempt,
+            test_cases=[candidate],
+        )
+        violations = run_sanity_checks(wrapper, requirements)
+        if not violations:
+            draft = candidate
+            break
+
+    if draft is None:
+        raise ValueError(f"Regenerated test case failed sanity checks: {'; '.join(violations)}")
+
+    return {
+        "id": target_id or f"tc_{uuid.uuid4().hex[:10]}",
+        "test_id": target_test_id,
+        "dimension": draft.dimension,
+        "title": draft.title,
+        "severity": draft.severity,
+        "persona": draft.persona or str(target_case.get("persona") or run.get("persona") or "default_user"),
+        "preconditions": draft.preconditions,
+        "navigation_goal": draft.navigation_goal,
+        "expected_observable_assertion": draft.expected_observable_assertion,
+        "source_req_ids": list(dict.fromkeys(draft.source_req_ids)),
+        "approved": bool(target_case.get("approved", True)),
+        "review_note": "",
+    }

@@ -1,10 +1,10 @@
 "use client";
 
-import { useState, type ChangeEvent, type FormEvent } from "react";
-import type { ModelPairing, ProviderCatalog, RetrievalMode, SearchResponse } from "@/types/api";
+import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import type { GoogleSheetsStatus, ModelPairing, ProviderCatalog, RetrievalMode, SearchResponse } from "@/types/api";
 import { api } from "@/lib/api";
 import ModelPairingPicker from "@/components/ModelPairingPicker";
-import { BarNote, errorMessage, Icon, PageFrame, prefs, Segmented } from "@/components/ui";
+import { BarNote, errorMessage, Icon, PageFrame, Pill, prefs, Segmented } from "@/components/ui";
 
 type Theme = "system" | "light" | "dark";
 
@@ -22,21 +22,25 @@ function readTheme(): Theme {
 interface Props {
   catalog: ProviderCatalog | null;
   qdrantPoints: number | null;
+  googleSheets: GoogleSheetsStatus | null;
+  googleJustConnected?: boolean;
   onIndexed: () => void;
 }
 
-export default function Settings({ catalog, qdrantPoints, onIndexed }: Props) {
+export default function Settings({ catalog, qdrantPoints, googleSheets, googleJustConnected, onIndexed }: Props) {
   const [theme, setThemeState] = useState<Theme>(readTheme);
   const [pairing, setPairingState] = useState<ModelPairing | null>(() => (catalog ? prefs.defaultPairing(catalog.default_pairing) : null));
   const effectivePairing = pairing ?? (catalog ? prefs.defaultPairing(catalog.default_pairing) : null);
 
-  const [busy, setBusy] = useState<"ingest" | "upload" | "search" | null>(null);
+  const [busy, setBusy] = useState<"ingest" | "upload" | "search" | "pdf" | "google" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [spec, setSpec] = useState({ doc_id: "", title: "", feature_area: "custom", version: "v1.0-active", content: "" });
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<RetrievalMode>("hybrid_rerank");
   const [results, setResults] = useState<SearchResponse | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   const setTheme = (t: Theme) => {
     setThemeState(t);
@@ -49,7 +53,7 @@ export default function Settings({ catalog, qdrantPoints, onIndexed }: Props) {
     prefs.set("qa.defaultPairing", JSON.stringify(p));
   };
 
-  const guard = async (kind: "ingest" | "upload" | "search", fn: () => Promise<void>) => {
+  const guard = async (kind: NonNullable<typeof busy>, fn: () => Promise<void>) => {
     setBusy(kind);
     setError(null);
     setNotice(null);
@@ -72,9 +76,43 @@ export default function Settings({ catalog, qdrantPoints, onIndexed }: Props) {
   const loadFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
+    setError(null);
+    setNotice(null);
+    setWarnings([]);
     const stem = file.name.replace(/\.[^.]+$/, "");
-    setSpec((s) => ({ ...s, content: text, doc_id: stem.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").slice(0, 64), title: stem }));
+    const safeId = stem
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 64);
+
+    if (file.name.toLowerCase().endsWith(".pdf") || file.type === "application/pdf") {
+      setBusy("pdf");
+      try {
+        const res = await api.importPdf(file);
+        setSpec((s) => ({
+          ...s,
+          content: res.markdown,
+          doc_id: safeId || "prd-spec",
+          title: res.title || stem,
+        }));
+        setWarnings(res.warnings);
+        setNotice(`Extracted ${res.page_count} page(s) from ${res.filename}. Review metadata below and click Index this spec.`);
+      } catch (err) {
+        setError(errorMessage(err));
+      } finally {
+        setBusy(null);
+        if (fileRef.current) fileRef.current.value = "";
+      }
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      setSpec((s) => ({ ...s, content: text, doc_id: safeId || "spec", title: stem }));
+    } finally {
+      if (fileRef.current) fileRef.current.value = "";
+    }
   };
 
   const upload = (e: FormEvent) => {
@@ -82,6 +120,7 @@ export default function Settings({ catalog, qdrantPoints, onIndexed }: Props) {
     void guard("upload", async () => {
       const r = await api.uploadSpec(spec);
       setNotice(`Indexed spec ${r.doc_id} as ${r.chunks_indexed} chunk(s).`);
+      setWarnings([]);
       setSpec((s) => ({ ...s, doc_id: "", title: "", content: "" }));
       onIndexed();
     });
@@ -91,6 +130,23 @@ export default function Settings({ catalog, qdrantPoints, onIndexed }: Props) {
     e.preventDefault();
     void guard("search", async () => setResults(await api.search({ query, mode, top_k: 6 })));
   };
+
+  const connectGoogle = () =>
+    guard("google", async () => {
+      const { url } = await api.googleAuthUrl();
+      window.location.assign(url);
+    });
+
+  const disconnectGoogle = () =>
+    guard("google", async () => {
+      await api.googleDisconnect();
+      setNotice("Disconnected Google Drive.");
+      onIndexed();
+    });
+
+  const gsConfigured = Boolean(googleSheets?.configured);
+  const gsConnected = Boolean(googleSheets?.connected);
+  const gsMode = googleSheets?.mode ?? null;
 
   return (
     <PageFrame
@@ -113,12 +169,67 @@ export default function Settings({ catalog, qdrantPoints, onIndexed }: Props) {
       <p className="hint">Used for new runs in this browser.</p>
       {catalog && effectivePairing ? <ModelPairingPicker catalog={catalog} value={effectivePairing} onChange={setPairing} /> : <p className="hint">Loading providers…</p>}
 
+      <h2 className="h2">Google Sheets integration</h2>
+      <p className="hint">Export 4-sheet SIT test scripts directly to Google Drive.</p>
+      {googleJustConnected && !notice && (
+        <div className="banner ok" role="status">
+          <Icon name="check" />
+          <span>Google Drive connected.</span>
+        </div>
+      )}
+      <div className="rows">
+        <div className="row">
+          <div>
+            <span className="t">Google Drive status</span>
+            <span className="d">
+              Set <code>GOOGLE_OAUTH_CLIENT_SECRETS</code> or <code>GOOGLE_SERVICE_ACCOUNT_FILE</code> in backend <code>.env</code>.
+              <br />
+              Optionally set <code>GOOGLE_DRIVE_FOLDER_ID</code> to place exported spreadsheets in a specific Drive folder.
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {gsConnected ? (
+              <Pill tone="ok" icon="check">
+                Connected ({gsMode === "service_account" ? "Service account" : "OAuth"})
+              </Pill>
+            ) : gsConfigured ? (
+              <Pill tone="warn" icon="warn">
+                Not connected
+              </Pill>
+            ) : (
+              <Pill icon="minus">Not configured</Pill>
+            )}
+            {gsConfigured && !gsConnected && gsMode !== "service_account" && (
+              <button type="button" className="ghost sm" disabled={busy !== null} onClick={() => void connectGoogle()}>
+                <Icon name="external" size={14} />
+                {busy === "google" ? "Connecting…" : "Connect Google Drive"}
+              </button>
+            )}
+            {gsConnected && gsMode === "oauth" && (
+              <button type="button" className="ghost sm danger" disabled={busy !== null} onClick={() => void disconnectGoogle()}>
+                {busy === "google" ? "Disconnecting…" : "Disconnect"}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
       <h2 className="h2">Knowledge base</h2>
       <p className="hint">Local search index · {qdrantPoints === null ? "unavailable" : `${qdrantPoints} chunks`}</p>
       {notice && (
         <div className="banner ok" role="status">
           <Icon name="check" />
           <span>{notice}</span>
+        </div>
+      )}
+      {warnings.length > 0 && (
+        <div className="banner warn" role="status">
+          <Icon name="warn" />
+          <div className="grid gap-1">
+            {warnings.map((w, i) => (
+              <span key={i}>{w}</span>
+            ))}
+          </div>
         </div>
       )}
       <div className="rows">
@@ -137,9 +248,18 @@ export default function Settings({ catalog, qdrantPoints, onIndexed }: Props) {
               <label className="t" htmlFor="kb-file">
                 Upload a spec
               </label>
-              <span className="d">Markdown or text. Adds it to search.</span>
+              <span className="d">PDF, Markdown, or text. Adds it to search.</span>
             </div>
-            <input id="kb-file" type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" onChange={(e) => void loadFile(e)} className="text-[13.5px] text-mute" />
+            <input
+              ref={fileRef}
+              id="kb-file"
+              type="file"
+              accept=".pdf,.md,.markdown,.txt,application/pdf,text/markdown,text/plain"
+              disabled={busy !== null}
+              onChange={(e) => void loadFile(e)}
+              className="text-[13.5px] text-mute"
+            />
+            {busy === "pdf" && <p className="hint">Extracting Markdown from PDF…</p>}
             {spec.content && (
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="grid gap-1 text-[13.5px] text-mute">

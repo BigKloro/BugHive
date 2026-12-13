@@ -8,12 +8,14 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, ClassVar
 
+import aiosqlite
+import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.runnables import RunnableLambda
 from PIL import Image
 
-from app.agents.schemas import ReviewLLMOutput, WriterBatch
+from app.agents.schemas import ReviewLLMOutput, SpecNote, WriterBatch
 from app.agents.schemas import TestCaseDraft as CaseDraft
 from app.browser.schemas import BrowserRunRequest, BrowserRunResult, StepRecord
 from app.core.db import SitDatabase
@@ -59,7 +61,27 @@ class FakeLLM:
                     ]
                 )
             if schema is ReviewLLMOutput:
-                return ReviewLLMOutput(passed=True)
+                return ReviewLLMOutput(
+                    passed=True,
+                    spec_notes=[
+                        SpecNote(
+                            kind="assumption",
+                            label="Session timeout",
+                            detail="Assumed standard session remains active across product navigation.",
+                        )
+                    ],
+                )
+            if schema is CaseDraft:
+                return CaseDraft(
+                    test_id="TC-HP-01",
+                    dimension="happy_path",
+                    title="Refined login verification",
+                    severity="high",
+                    persona="standard_user",
+                    navigation_goal="Open login page, submit valid credentials, and confirm inventory catalog.",
+                    expected_observable_assertion="The 'Products' header and 6 inventory items are displayed.",
+                    source_req_ids=["REQ-LOGIN-01"],
+                )
             if schema is SignoffNarrative:
                 return SignoffNarrative(
                     executive_summary=["One.", "Two.", "Three.", "Four."],
@@ -153,7 +175,10 @@ def client(tmp_path: Path) -> TestClient:
 
 
 def test_full_run_lifecycle(client: TestClient, tmp_path: Path) -> None:
-    assert client.get("/health").json()["qdrant_points"] == 0
+    health_ok = client.get("/health").json()
+    assert health_ok["qdrant_points"] == 0
+    assert "jira" in health_ok
+    assert "google_sheets" in health_ok
     app.dependency_overrides[get_retriever] = _locked_qdrant
     health = client.get("/health")
     assert health.status_code == 200 and health.json()["qdrant_points"] is None
@@ -169,11 +194,19 @@ def test_full_run_lifecycle(client: TestClient, tmp_path: Path) -> None:
     run = created.json()
     rid = run["id"]
     assert run["status"] == "draft"
+    assert run["spec_notes"] == []
     assert client.get("/api/runs").json()[0]["id"] == rid
     assert client.get("/api/runs/missing").status_code == 404
 
-    patched = client.patch(f"/api/runs/{rid}", json={"title": "Login SIT v2"}).json()
+    patched = client.patch(
+        f"/api/runs/{rid}",
+        json={
+            "title": "Login SIT v2",
+            "spec_notes": [{"kind": "source", "label": "Spec", "detail": "Synthetic spec"}],
+        },
+    ).json()
     assert patched["title"] == "Login SIT v2"
+    assert len(patched["spec_notes"]) == 1
 
     # Generate (real LangGraph swarm, fake LLM)
     gen = client.post(f"/api/runs/{rid}/generate")
@@ -185,7 +218,29 @@ def test_full_run_lifecycle(client: TestClient, tmp_path: Path) -> None:
     assert run["status"] == "planned"
     assert [r["req_id"] for r in run["requirements"]] == ["REQ-LOGIN-01"]
     assert len(run["test_cases"]) == 3
+    assert len(run["spec_notes"]) == 1
     assert run["swarm_events"] and all(e["event"].startswith("swarm.") for e in run["swarm_events"])
+
+    # Pre-execution sheet export works on planned run & CORS exposes Content-Disposition
+    pre_xlsx = client.post(
+        f"/api/runs/{rid}/export/sheet",
+        json={"format": "xlsx"},
+        headers={"Origin": "http://localhost:3000"},
+    )
+    assert pre_xlsx.status_code == 200
+    assert pre_xlsx.content.startswith(b"PK")
+    assert "attachment;" in pre_xlsx.headers["content-disposition"]
+    assert "-sit-script.xlsx" in pre_xlsx.headers["content-disposition"]
+    assert "content-disposition" in pre_xlsx.headers.get("access-control-expose-headers", "").lower()
+
+    pre_csv = client.post(f"/api/runs/{rid}/export/sheet", json={"format": "csv"})
+    assert pre_csv.status_code == 200
+    assert pre_csv.content.startswith(b"\xef\xbb\xbf")
+
+    # Pre-signoff export falls back to deterministic facts + _fallback_narrative
+    fallback_md = client.post(f"/api/runs/{rid}/export/signoff", json={"format": "md"})
+    assert fallback_md.status_code == 200
+    assert "# SIT Sign-Off:" in fallback_md.text
 
     # Human-in-the-loop edit: skip one, add a manual medium case
     cases = run["test_cases"]
@@ -221,6 +276,7 @@ def test_full_run_lifecycle(client: TestClient, tmp_path: Path) -> None:
     assert ex.status_code == 200
     assert SECRET not in ex.text
     events = _events(ex.text)
+    assert events[-2] == ("signoff.completed", {"run_id": rid, "verdict": "CONDITIONAL_GO"})
     assert events[-1] == ("execution.completed", {"run_id": rid, "status": "completed", "executed": 3})
     assert sum(1 for name, _ in events if name == "browser.completed") == 3
     assert {r.login_password for r in FakeAgent.seen} == {SECRET}
@@ -228,8 +284,30 @@ def test_full_run_lifecycle(client: TestClient, tmp_path: Path) -> None:
 
     run = client.get(f"/api/runs/{rid}").json()
     assert run["status"] == "completed"
+    assert run["signoff"] is not None
+    assert run["signoff"]["verdict"] == "CONDITIONAL_GO"
     assert sorted(e["outcome"] for e in run["executions"]) == ["bug_detected", "test_passed", "test_passed"]
     assert SECRET.encode() not in (tmp_path / "test.sqlite").read_bytes()
+
+    # Post-execution document exports (signoff + evidence in docx/pdf)
+    so_docx = client.post(
+        f"/api/runs/{rid}/export/signoff",
+        json={"format": "docx", "project_name": "SwagLabs Demo", "project_no": "PRJ-01", "created_by": "QA"},
+    )
+    assert so_docx.status_code == 200 and so_docx.content.startswith(b"PK")
+    so_pdf = client.post(f"/api/runs/{rid}/export/signoff", json={"format": "pdf"})
+    assert so_pdf.status_code == 200 and so_pdf.content.startswith(b"%PDF-")
+
+    ev_docx = client.post(
+        f"/api/runs/{rid}/export/evidence",
+        json={"format": "docx", "screenshot_mode": "all"},
+    )
+    assert ev_docx.status_code == 200 and ev_docx.content.startswith(b"PK")
+    ev_pdf = client.post(
+        f"/api/runs/{rid}/export/evidence",
+        json={"format": "pdf", "screenshot_mode": "key"},
+    )
+    assert ev_pdf.status_code == 200 and ev_pdf.content.startswith(b"%PDF-")
 
     # Sign-off: medium failure + skipped case -> CONDITIONAL_GO, computed from real executions
     report = client.post(f"/api/runs/{rid}/signoff").json()
@@ -279,3 +357,201 @@ def test_execute_rejects_empty_selection_and_busy_runs(client: TestClient) -> No
 def test_agy_runs_one_browser_at_a_time() -> None:
     assert effective_concurrency("agy", 3) == 1
     assert effective_concurrency("claude_code", 3) == 3
+
+
+def test_sqlite_migration_adds_spec_notes_json(tmp_path: Path) -> None:
+    db_path = tmp_path / "legacy.sqlite"
+
+    async def _create_legacy_and_migrate() -> None:
+        async with aiosqlite.connect(db_path) as conn:
+            await conn.execute(
+                """
+                CREATE TABLE sit_runs (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    target_url TEXT NOT NULL,
+                    preset TEXT NOT NULL DEFAULT 'custom',
+                    extra_allowed_hosts_json TEXT NOT NULL DEFAULT '[]',
+                    pasted_spec TEXT NOT NULL DEFAULT '',
+                    use_rag INTEGER NOT NULL DEFAULT 0,
+                    feature_query TEXT NOT NULL DEFAULT '',
+                    persona TEXT NOT NULL DEFAULT 'standard_user',
+                    model_pairing_json TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'draft',
+                    requirements_json TEXT NOT NULL DEFAULT '[]',
+                    swarm_events_json TEXT NOT NULL DEFAULT '[]',
+                    signoff_json TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            await conn.execute(
+                """
+                INSERT INTO sit_runs (
+                    id, title, target_url, model_pairing_json, created_at, updated_at
+                ) VALUES ('sit_legacy', 'Legacy Run', 'http://localhost:5000', '{}', '2026-01-01', '2026-01-01')
+                """
+            )
+            await conn.commit()
+
+        db = SitDatabase(db_path)
+        await db.init()
+        async with aiosqlite.connect(db_path) as conn:
+            cur = await conn.execute("PRAGMA table_info(sit_runs);")
+            cols = {row[1] for row in await cur.fetchall()}
+        assert "spec_notes_json" in cols
+
+        loaded = await db.get_run("sit_legacy")
+        assert loaded is not None and loaded["spec_notes"] == []
+        await db.update_run_fields(
+            "sit_legacy",
+            spec_notes=[{"kind": "assumption", "label": "Migrated", "detail": "Works cleanly"}],
+        )
+        reloaded = await db.get_run("sit_legacy")
+        assert reloaded is not None and reloaded["spec_notes"][0]["label"] == "Migrated"
+
+    asyncio.run(_create_legacy_and_migrate())
+
+
+def test_jira_pdf_google_and_regenerate_endpoints(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Jira: 501 when unconfigured, 200 when fetch_issue returns data
+    assert client.get("/api/jira/issue", params={"key": "DEMO-101"}).status_code == 501
+    monkeypatch.setattr(
+        "app.main.fetch_issue",
+        lambda key: {
+            "story_key": "DEMO-101",
+            "story_title": "SwagLabs Login",
+            "story_url": "https://example.atlassian.net/browse/DEMO-101",
+            "markdown_spec": "# DEMO-101 SwagLabs Login\n\nUsers sign in.",
+            "warnings": [],
+        },
+    )
+    jira_res = client.get("/api/jira/issue", params={"key": "DEMO-101"})
+    assert jira_res.status_code == 200
+    assert jira_res.json()["story_key"] == "DEMO-101"
+
+    # PDF import: valid synthetic PDF + invalid file rejection
+    doc = pymupdf.open()
+    pg = doc.new_page()
+    pg.insert_text((50, 70), "REQ-PDF-01 Cart Checkout", fontsize=16, fontname="hebo")
+    pg.insert_text((50, 100), "Users complete checkout and see order confirmation.", fontsize=11)
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    pdf_res = client.post(
+        "/api/specs/import-pdf",
+        files={"file": ("prd.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert pdf_res.status_code == 200
+    assert "REQ-PDF-01" in pdf_res.json()["detected_req_ids"]
+    bad_pdf = client.post(
+        "/api/specs/import-pdf",
+        files={"file": ("bad.pdf", b"not-a-pdf", "application/pdf")},
+    )
+    assert bad_pdf.status_code == 400
+
+    # Google OAuth status, auth-url, callback state validation, disconnect, upload
+    assert client.get("/api/google/status").json()["configured"] is False
+    assert client.get("/api/google/auth-url").status_code == 501
+
+    monkeypatch.setattr(
+        "app.main.build_oauth_url",
+        lambda: ("https://accounts.google.com/o/oauth2/auth?state=teststate", "teststate"),
+    )
+    saved_tokens: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "app.main.complete_oauth_callback",
+        lambda *, code, state, expected_state=None: saved_tokens.append((code, state)),
+    )
+    auth = client.get("/api/google/auth-url")
+    assert auth.status_code == 200 and "url" in auth.json()
+
+    bad_cb = client.get("/api/google/callback", params={"code": "c1", "state": "wrong"}, follow_redirects=False)
+    assert bad_cb.status_code == 400
+    good_cb = client.get("/api/google/callback", params={"code": "c1", "state": "teststate"}, follow_redirects=False)
+    assert good_cb.status_code == 302
+    assert good_cb.headers["location"] == "http://localhost:3000/#/settings?google=connected"
+    assert saved_tokens == [("c1", "teststate")]
+
+    monkeypatch.setattr("app.main.disconnect_google", lambda: None)
+    assert client.post("/api/google/disconnect").json() == {"disconnected": True}
+
+    # Create, generate, execute, then test regenerate + google sheets export
+    rid = client.post(
+        "/api/runs",
+        json={"title": "Regen Run", "target_url": "http://localhost:5000", "pasted_spec": SPEC},
+    ).json()["id"]
+    assert client.post(f"/api/runs/{rid}/export/google-sheets", json={}).status_code == 501
+
+    monkeypatch.setattr(
+        "app.main.upload_xlsx_as_google_sheet",
+        lambda xlsx_bytes, *, title: {
+            "spreadsheet_id": "sheet_123",
+            "url": "https://docs.google.com/spreadsheets/d/sheet_123/edit",
+            "title": title,
+        },
+    )
+    gs = client.post(f"/api/runs/{rid}/export/google-sheets", json={"project_name": "SwagLabs"})
+    assert gs.status_code == 200 and gs.json()["spreadsheet_id"] == "sheet_123"
+
+    client.post(f"/api/runs/{rid}/generate")
+    ex = client.post(f"/api/runs/{rid}/execute", json={"concurrency": 1})
+    assert ex.status_code == 200
+    run_before = client.get(f"/api/runs/{rid}").json()
+    assert run_before["signoff"] is not None
+    assert len(run_before["executions"]) == 3
+
+    target_case = run_before["test_cases"][0]
+    other_ids_before = [c["id"] for c in run_before["test_cases"]]
+    regen = client.post(
+        f"/api/runs/{rid}/test-cases/{target_case['id']}/regenerate",
+        json={"instruction": "Make assertion check exact header text."},
+    )
+    assert regen.status_code == 200
+    run_after = regen.json()
+    assert [c["id"] for c in run_after["test_cases"]] == other_ids_before
+    assert run_after["test_cases"][0]["test_id"] == target_case["test_id"]
+    assert run_after["test_cases"][0]["title"] == "Refined login verification"
+    assert run_after["signoff"] is None
+    assert {e["test_case_id"] for e in run_after["executions"]} == {
+        run_before["test_cases"][1]["id"],
+        run_before["test_cases"][2]["id"],
+    }
+
+    assert client.post(f"/api/runs/{rid}/test-cases/missing/regenerate", json={}).status_code == 404
+
+    db = app.dependency_overrides[get_db]()
+    asyncio.run(db.update_run_fields(rid, status="executing"))
+    assert client.post(f"/api/runs/{rid}/test-cases/{target_case['id']}/regenerate", json={}).status_code == 409
+    asyncio.run(db.update_run_fields(rid, status="planned"))
+
+    # 422 when regenerated draft fails sanity checks after 1 retry
+    class _BadDraftLLM:
+        def with_structured_output(self, schema: Any, **_: Any) -> RunnableLambda:
+            def _ans(_msgs: Any) -> Any:
+                return CaseDraft(
+                    test_id="TC-HP-01",
+                    dimension="happy_path",
+                    title="Bad case",
+                    severity="high",
+                    persona="standard_user",
+                    navigation_goal="Click #login-button and verify.",
+                    expected_observable_assertion="Works.",
+                    source_req_ids=["REQ-LOGIN-01"],
+                )
+
+            async def _aans(msgs: Any) -> Any:
+                return _ans(msgs)
+
+            return RunnableLambda(_ans, afunc=_aans)
+
+    app.dependency_overrides[get_llm_factory] = lambda: lambda *a, **k: _BadDraftLLM()
+    bad_regen = client.post(
+        f"/api/runs/{rid}/test-cases/{target_case['id']}/regenerate",
+        json={"instruction": "Try again"},
+    )
+    assert bad_regen.status_code == 422

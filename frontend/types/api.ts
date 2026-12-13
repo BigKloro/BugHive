@@ -30,12 +30,20 @@ export interface ProviderCatalog {
   providers: ProviderInfo[];
 }
 
+export interface GoogleSheetsStatus {
+  configured: boolean;
+  connected: boolean;
+  mode: "oauth" | "service_account" | null;
+}
+
 export interface HealthResponse {
   status: string;
   providers: Record<ProviderId, boolean>;
   /** null = local Qdrant store unavailable */
   qdrant_points: number | null;
   default_pairing: ModelPairing;
+  jira: boolean;
+  google_sheets: GoogleSheetsStatus;
 }
 
 // ---- Runs ----
@@ -176,6 +184,45 @@ export interface SignOffReport {
   markdown_report: string;
 }
 
+export type SpecNoteKind = "assumption" | "ambiguity" | "correction" | "source";
+
+export interface SpecNote {
+  kind: SpecNoteKind;
+  label: string;
+  detail: string;
+}
+
+export interface JiraIssueResponse {
+  story_key: string;
+  story_title: string;
+  story_url: string;
+  markdown_spec: string;
+  warnings: string[];
+}
+
+export interface PdfImportResponse {
+  title: string;
+  filename: string;
+  page_count: number;
+  image_count: number;
+  char_count: number;
+  markdown: string;
+  detected_req_ids: string[];
+  warnings: string[];
+}
+
+export interface ExportMeta {
+  project_name: string;
+  project_no: string;
+  created_by: string;
+}
+
+export interface GoogleSheetsExportResponse {
+  spreadsheet_id: string;
+  url: string;
+  title: string;
+}
+
 export interface Run {
   id: string;
   title: string;
@@ -189,6 +236,7 @@ export interface Run {
   model_pairing: ModelPairing;
   status: RunStatus;
   requirements: Requirement[];
+  spec_notes: SpecNote[];
   swarm_events: StreamEvent[];
   signoff: SignOffReport | null;
   test_cases: TestCase[];
@@ -207,7 +255,10 @@ export interface CreateRunRequest {
   feature_query: string;
   persona: string;
   model_pairing: ModelPairing;
+  spec_notes?: SpecNote[];
 }
+
+export type RunUpdate = Partial<CreateRunRequest>;
 
 export interface ExecuteRequest {
   test_case_ids?: string[];
@@ -355,6 +406,11 @@ export interface ExecutionCompletedData {
   executed: number;
 }
 
+export interface SignoffCompletedData {
+  run_id: string;
+  verdict: Verdict;
+}
+
 export type StreamEvent =
   | { event: "swarm.agent_status"; data: AgentStatusData }
   | { event: "swarm.message"; data: SwarmMessageData }
@@ -362,6 +418,7 @@ export type StreamEvent =
   | { event: "browser.started"; data: BrowserStartedData }
   | { event: "browser.step_completed"; data: BrowserStepData }
   | { event: "browser.completed"; data: BrowserCompletedData }
+  | { event: "signoff.completed"; data: SignoffCompletedData }
   | { event: "execution.completed"; data: ExecutionCompletedData }
   | { event: "error"; data: ErrorData };
 

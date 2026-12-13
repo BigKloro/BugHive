@@ -14,6 +14,7 @@ _EXPLICIT_REQ_ID_RE = re.compile(
     r"\b((?:REQ|PRD|US|SPEC|VAL|POL|BUG|FR|NFR)-[A-Z0-9]+(?:-[A-Z0-9]+)?)\b",
     re.IGNORECASE,
 )
+_HEADING_JIRA_KEY_RE = re.compile(r"^([A-Z][A-Z0-9]{1,9}-\d+)\b")
 
 
 class RequirementSpec(BaseModel):
@@ -103,7 +104,11 @@ def parse_pasted_spec(pasted_spec: str) -> list[RequirementSpec]:
     seen_ids: set[str] = set()
     seq = 1
     for heading, body in non_empty:
-        match = _EXPLICIT_REQ_ID_RE.search(f"{heading} {body[:120]}")
+        match = (
+            _EXPLICIT_REQ_ID_RE.search(heading)
+            or _HEADING_JIRA_KEY_RE.match(heading.strip())
+            or _EXPLICIT_REQ_ID_RE.search(body[:120])
+        )
         candidate_id = match.group(1).upper() if match else ""
         if not candidate_id or candidate_id in seen_ids:
             while (candidate_id := f"SPEC-{seq:02d}") in seen_ids:
@@ -111,8 +116,8 @@ def parse_pasted_spec(pasted_spec: str) -> list[RequirementSpec]:
         seen_ids.add(candidate_id)
         seq += 1
 
-        if match and heading.upper().startswith(candidate_id):
-            heading = heading[len(candidate_id) :].lstrip(" :-–—\t")
+        if match and heading.strip().upper().startswith(candidate_id):
+            heading = heading.strip()[len(candidate_id) :].lstrip(" :-–—\t")
         title = heading or body.splitlines()[0].lstrip("-* ").strip()[:100] or candidate_id
         specs.append(
             RequirementSpec(
