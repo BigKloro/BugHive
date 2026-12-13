@@ -1,0 +1,189 @@
+"""Safety guardrails enforced on every Playwright Browser Agent run.
+
+- Hard max step cap (15)
+- Dynamic per-run host allowlist derived from target URL origin (+ explicit user extras)
+- Real payment & Luhn-validated credit-card interaction blocking
+- Prompt-injection isolation via <untrusted_page_data> delimiters
+- Runtime password masking ([REDACTED])
+- State-action loop detection (ok -> warn -> abort on 3rd identical repetition)
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Iterable
+from typing import Literal
+from urllib.parse import urlparse
+
+from app.browser.schemas import ActionType, InteractiveElement
+
+MAX_STEP_CAP = 15
+REDACTED_PASSWORD_TOKEN = "[REDACTED]"
+
+_DELIMITER_TAG_RE = re.compile(r"</?\s*untrusted_page_data\s*>", re.IGNORECASE)
+_CARD_CANDIDATE_RE = re.compile(r"(?<!\d)(?:\d[\s-]?){13,19}(?!\d)")
+_PAYMENT_FIELD_RE = re.compile(
+    r"(credit[\s_-]?card|card[\s_-]?num|cardnumber|cc[\s_-]?(num|number|exp|csc|cvv|cvc)|"
+    r"\bcvv\b|\bcvc\b|security[\s_-]?code|expir(y|ation)[\s_-]?date|\biban\b|"
+    r"routing[\s_-]?num|bank[\s_-]?account|stripe[\s_-]?card|paypal)",
+    re.IGNORECASE,
+)
+_PAYMENT_SUBMIT_RE = re.compile(
+    r"(pay\s+now|charge\s+card|authorize\s+payment|submit\s+payment|complete\s+payment)",
+    re.IGNORECASE,
+)
+
+
+def clamp_max_steps(requested_max_steps: int, cap: int = MAX_STEP_CAP) -> int:
+    """Clamp requested step budget to [1, MAX_STEP_CAP]."""
+    return max(1, min(int(requested_max_steps), cap))
+
+
+def allowed_hosts_for_url(
+    target_url: str,
+    extra_allowed_hosts: Iterable[str] = (),
+) -> tuple[str, ...]:
+    """Derive a per-run host allowlist locked to the target URL origin plus explicit extras."""
+    hosts: list[str] = []
+    parsed = urlparse((target_url or "").strip())
+    if parsed.scheme.lower() in {"http", "https"} and parsed.hostname:
+        hosts.append(parsed.hostname.lower())
+    for raw in extra_allowed_hosts:
+        cleaned = raw.strip().lower()
+        if not cleaned:
+            continue
+        if "://" in cleaned:
+            p = urlparse(cleaned)
+            if p.hostname:
+                cleaned = p.hostname.lower()
+        if cleaned and cleaned not in hosts:
+            hosts.append(cleaned)
+    return tuple(hosts)
+
+
+def validate_allowed_url(
+    url: str,
+    allowed_hosts: Iterable[str],
+) -> bool:
+    """Return True iff `url` is http(s) with no embedded credentials and hostname in `allowed_hosts`."""
+    if not url or not isinstance(url, str):
+        return False
+    cleaned = url.strip()
+    if not cleaned:
+        return False
+
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    if not parsed.hostname:
+        return False
+
+    normalized_allowed = {h.strip().lower() for h in allowed_hosts if h and h.strip()}
+    return parsed.hostname.lower() in normalized_allowed
+
+
+def _passes_luhn(digits: str) -> bool:
+    """Return True if an all-digit string satisfies the Luhn checksum."""
+    if not digits.isdigit() or not (13 <= len(digits) <= 19):
+        return False
+    total = 0
+    for idx, ch in enumerate(digits[::-1]):
+        n = int(ch)
+        if idx % 2 == 1:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+    return total % 10 == 0
+
+
+def _contains_credit_card_pattern(text: str) -> bool:
+    """Return True if text contains a Luhn-valid 13-19 digit payment card number."""
+    for match in _CARD_CANDIDATE_RE.finditer(text):
+        digits = re.sub(r"\D", "", match.group(0))
+        if _passes_luhn(digits):
+            return True
+    return False
+
+
+def _element_descriptor_text(target: InteractiveElement | None) -> str:
+    if target is None:
+        return ""
+    parts = [
+        target.dom_id or "",
+        target.data_test or "",
+        target.name or "",
+        target.placeholder or "",
+        target.aria_label or "",
+        target.text or "",
+    ]
+    return " ".join(p for p in parts if p)
+
+
+def check_payment_safety(
+    action: ActionType,
+    text_value: str | None,
+    target: InteractiveElement | None,
+) -> bool:
+    """Return True when the proposed action is safe; False if it touches real payment flows."""
+    if text_value and _contains_credit_card_pattern(text_value):
+        return False
+
+    descriptor = _element_descriptor_text(target)
+    if action == "fill" and descriptor and _PAYMENT_FIELD_RE.search(descriptor):
+        return False
+
+    return not (action == "click" and bool(descriptor) and bool(_PAYMENT_SUBMIT_RE.search(descriptor)))
+
+
+def wrap_untrusted_page_data(raw_text: str) -> str:
+    """Neutralize embedded delimiter tags and wrap DOM text in <untrusted_page_data>."""
+    sanitized = _DELIMITER_TAG_RE.sub("[REDACTED_TAG]", raw_text or "")
+    return f"<untrusted_page_data>\n{sanitized.strip()}\n</untrusted_page_data>"
+
+
+def mask_sensitive_text(
+    text: str | None,
+    secrets: Iterable[str] = (),
+    is_password_field: bool = False,
+) -> str:
+    """Mask password values and any known runtime secrets before logging or saving traces."""
+    if is_password_field:
+        return REDACTED_PASSWORD_TOKEN
+    if not text:
+        return ""
+    masked = text
+    for secret in secrets:
+        if secret and secret in masked:
+            masked = masked.replace(secret, REDACTED_PASSWORD_TOKEN)
+    return masked
+
+
+class LoopDetector:
+    """Detects repeated identical (url_path, dom_hash, action, element_id, masked_value) steps."""
+
+    def __init__(self) -> None:
+        self._counts: Counter[tuple[str, str, ActionType, int | None, str]] = Counter()
+
+    def record(
+        self,
+        url_path: str,
+        dom_hash: str,
+        action: ActionType,
+        element_id: int | None = None,
+        masked_value: str | None = None,
+    ) -> Literal["ok", "warn", "abort"]:
+        signature = (url_path, dom_hash, action, element_id, masked_value or "")
+        self._counts[signature] += 1
+        count = self._counts[signature]
+        if count == 1:
+            return "ok"
+        if count == 2:
+            return "warn"
+        return "abort"
+
+    def reset(self) -> None:
+        self._counts.clear()
