@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
-import type { BrowserOutcome, ModelPairing, RtmStatus, Severity, Verdict } from "@/types/api";
+import type { BrowserOutcome, ExportMeta, ModelPairing, RtmStatus, Severity, Verdict } from "@/types/api";
 import { artifactUrl } from "@/lib/api";
 
 // ---- Icons (16px, currentColor) ----
@@ -51,6 +51,62 @@ const PATHS = {
     </>
   ),
   plus: <path d="M8 3v10M3 8h10" strokeWidth="2" />,
+  download: (
+    <>
+      <path d="M8 2.5v8M5 7.5l3 3 3-3" />
+      <path d="M3 12.5h10" />
+    </>
+  ),
+  upload: (
+    <>
+      <path d="M8 10.5v-8M5 5.5l3-3 3 3" />
+      <path d="M3 12.5h10" />
+    </>
+  ),
+  sparkle: (
+    <>
+      <path d="M8 1.8 9.4 5.6 13.2 7 9.4 8.4 8 12.2 6.6 8.4 2.8 7 6.6 5.6z" />
+      <path d="M13 11.2v2.4M11.8 12.4h2.4" />
+    </>
+  ),
+  copy: (
+    <>
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+      <path d="M3 10.5V3.5A1.5 1.5 0 0 1 4.5 2h7" />
+    </>
+  ),
+  undo: (
+    <>
+      <path d="M4.5 5.5H10a3.5 3.5 0 1 1 0 7H7.5" />
+      <path d="M6.5 3 4 5.5 6.5 8" />
+    </>
+  ),
+  redo: (
+    <>
+      <path d="M11.5 5.5H6a3.5 3.5 0 1 0 0 7h2.5" />
+      <path d="M9.5 3 12 5.5 9.5 8" />
+    </>
+  ),
+  up: <path d="m4 10 4-4 4 4" />,
+  down: <path d="m4 6 4 4 4-4" />,
+  sheet: (
+    <>
+      <rect x="2.5" y="2.5" width="11" height="11" rx="1.5" />
+      <path d="M2.5 6.5h11M2.5 10h11M6.5 6.5v7" />
+    </>
+  ),
+  doc: (
+    <>
+      <path d="M4 2h5.5L13 5.5V14H4z" />
+      <path d="M9.5 2v3.5H13M6 8.5h4.5M6 11h4.5" />
+    </>
+  ),
+  external: (
+    <>
+      <path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5" />
+      <path d="M12.5 9v4.5h-9v-9H8" />
+    </>
+  ),
 } as const;
 
 export type IconName = keyof typeof PATHS;
@@ -259,17 +315,21 @@ export function fmtElapsed(ms: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-// ---- Per-browser preferences (theme, default models). Never credentials. ----
+// ---- Per-browser preferences (theme, default models, export metadata). Never credentials. ----
+
+export type PrefKey = "qa.theme" | "qa.defaultPairing" | "qa.exportMeta";
+
+const EMPTY_EXPORT_META: ExportMeta = { project_name: "", project_no: "", created_by: "" };
 
 export const prefs = {
-  get(key: "qa.theme" | "qa.defaultPairing"): string | null {
+  get(key: PrefKey): string | null {
     try {
       return localStorage.getItem(key);
     } catch {
       return null;
     }
   },
-  set(key: "qa.theme" | "qa.defaultPairing", value: string | null) {
+  set(key: PrefKey, value: string | null) {
     try {
       if (value === null) localStorage.removeItem(key);
       else localStorage.setItem(key, value);
@@ -285,5 +345,22 @@ export const prefs = {
     } catch {
       return fallback;
     }
+  },
+  exportMeta(fallbackProjectName = ""): ExportMeta {
+    const raw = prefs.get("qa.exportMeta");
+    if (!raw) return { ...EMPTY_EXPORT_META, project_name: fallbackProjectName };
+    try {
+      const parsed = JSON.parse(raw) as Partial<ExportMeta>;
+      return {
+        project_name: typeof parsed.project_name === "string" && parsed.project_name ? parsed.project_name : fallbackProjectName,
+        project_no: typeof parsed.project_no === "string" ? parsed.project_no : "",
+        created_by: typeof parsed.created_by === "string" ? parsed.created_by : "",
+      };
+    } catch {
+      return { ...EMPTY_EXPORT_META, project_name: fallbackProjectName };
+    }
+  },
+  setExportMeta(meta: ExportMeta) {
+    prefs.set("qa.exportMeta", JSON.stringify(meta));
   },
 };

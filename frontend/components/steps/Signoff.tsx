@@ -1,11 +1,14 @@
 "use client";
 
-import { useState } from "react";
-import type { Run } from "@/types/api";
-import { BarNote, Icon, PageFrame, RtmBadge, SeverityBadge, VERDICT } from "@/components/ui";
+import { useEffect, useRef, useState } from "react";
+import type { ExportMeta, GoogleSheetsStatus, Run } from "@/types/api";
+import { api, downloadBlob } from "@/lib/api";
+import { BarNote, errorMessage, Icon, PageFrame, RtmBadge, Segmented, SeverityBadge, VERDICT } from "@/components/ui";
+import { prefs } from "@/components/ui";
 
 interface Props {
   run: Run;
+  googleSheets: GoogleSheetsStatus | null;
   busy: boolean;
   error: string | null;
   onDismissError: () => void;
@@ -14,14 +17,41 @@ interface Props {
   evidenceHref: (testId: string) => string | null;
 }
 
-export default function Signoff({ run, busy, error, onDismissError, onGenerate, evidenceHref }: Props) {
+export default function Signoff({ run, googleSheets, busy, error, onDismissError, onGenerate, evidenceHref }: Props) {
   const r = run.signoff;
   const [note, setNote] = useState<string | null>(null);
+  const [meta, setMeta] = useState<ExportMeta>(() => prefs.exportMeta(run.title));
+  const [screenshotMode, setScreenshotMode] = useState<"all" | "key">("all");
+  const [exporting, setExporting] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [sheetLink, setSheetLink] = useState<{ url: string; title: string } | null>(null);
+  const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (noteTimer.current) clearTimeout(noteTimer.current);
+    },
+    [],
+  );
 
   const flash = (msg: string) => {
     setNote(msg);
-    setTimeout(() => setNote(null), 2500);
+    if (noteTimer.current) clearTimeout(noteTimer.current);
+    noteTimer.current = setTimeout(() => setNote(null), 2500);
   };
+
+  const updateMeta = (patch: Partial<ExportMeta>) => {
+    const next = { ...meta, ...patch };
+    setMeta(next);
+    prefs.setExportMeta(next);
+  };
+
+  const effectiveMeta: ExportMeta = {
+    project_name: meta.project_name.trim() || run.title,
+    project_no: meta.project_no.trim(),
+    created_by: meta.created_by.trim(),
+  };
+
   const copy = async () => {
     if (!r) return;
     try {
@@ -31,24 +61,69 @@ export default function Signoff({ run, busy, error, onDismissError, onGenerate, 
       flash("Copy was blocked by the browser. Use Download instead.");
     }
   };
-  const download = () => {
+
+  const downloadLocalMd = () => {
     if (!r) return;
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([r.markdown_report], { type: "text/markdown" }));
-    a.download = `${run.title.replace(/[^\w.-]+/g, "-")}-signoff.md`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    downloadBlob(
+      new Blob([r.markdown_report], { type: "text/markdown" }),
+      `${run.title.replace(/[^\w.-]+/g, "-")}-signoff.md`,
+    );
   };
 
+  const runExport = async (key: string, fn: () => Promise<void>) => {
+    setExporting(key);
+    setExportError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setExportError(errorMessage(e));
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const exportSheet = (format: "xlsx" | "csv") =>
+    runExport(`sheet:${format}`, async () => {
+      const { blob, filename } = await api.exportSheet(run.id, { format, ...effectiveMeta });
+      downloadBlob(blob, filename);
+    });
+
+  const exportGoogleSheets = () =>
+    runExport("gsheets", async () => {
+      const res = await api.exportGoogleSheets(run.id, effectiveMeta);
+      setSheetLink({ url: res.url, title: res.title });
+      window.open(res.url, "_blank", "noopener,noreferrer");
+    });
+
+  const exportSignoff = (format: "pdf" | "docx" | "md") =>
+    runExport(`signoff:${format}`, async () => {
+      const { blob, filename } = await api.exportSignoffDoc(run.id, { format, ...effectiveMeta });
+      downloadBlob(blob, filename);
+    });
+
+  const exportEvidence = (format: "docx" | "pdf") =>
+    runExport(`evidence:${format}`, async () => {
+      const { blob, filename } = await api.exportEvidenceDoc(run.id, {
+        format,
+        screenshot_mode: screenshotMode,
+        ...effectiveMeta,
+      });
+      downloadBlob(blob, filename);
+    });
+
   const v = r ? VERDICT[r.verdict] : null;
+  const gsConnected = Boolean(googleSheets?.connected);
 
   return (
     <PageFrame
       label="Step 5 of 5"
       title="Sign-off"
       lede="The verdict and traceability are computed from execution records. Only the summary text is written by the model."
-      error={error}
-      onDismissError={onDismissError}
+      error={error || exportError}
+      onDismissError={() => {
+        onDismissError();
+        setExportError(null);
+      }}
       bar={
         r ? (
           <>
@@ -64,7 +139,7 @@ export default function Signoff({ run, busy, error, onDismissError, onGenerate, 
             <button type="button" className="ghost" disabled={busy} onClick={onGenerate}>
               {busy ? "Regenerating…" : "Regenerate"}
             </button>
-            <button type="button" className="ghost" onClick={download}>
+            <button type="button" className="ghost" onClick={downloadLocalMd}>
               Download .md
             </button>
             <button type="button" className="primary" onClick={() => void copy()}>
@@ -88,6 +163,13 @@ export default function Signoff({ run, busy, error, onDismissError, onGenerate, 
         </div>
       ) : (
         <>
+          {run.status !== "signed_off" && (
+            <div className="banner info" role="status">
+              <Icon name="sparkle" />
+              <span>Pre-generated after execution — review or click Regenerate</span>
+            </div>
+          )}
+
           <div className={`verdict ${r.verdict}`} role="status">
             <Icon name={v.icon} size={34} />
             <div>
@@ -208,6 +290,191 @@ export default function Signoff({ run, busy, error, onDismissError, onGenerate, 
             Generated {new Date(r.generated_at).toLocaleString()} · {r.llm_used ? "summary written by the model" : "deterministic fallback summary"}
           </p>
         </>
+      )}
+
+      {(r || run.executions.length > 0) && (
+        <section aria-labelledby="deliv-h">
+          <h2 className="h2" id="deliv-h">
+            Exports &amp; Deliverables
+          </h2>
+          <p className="hint">Export the SIT workbook, sign-off report, or screenshot evidence pack.</p>
+
+          <details className="mb-3">
+            <summary className="flex min-h-9 cursor-pointer items-center font-medium text-acc">
+              Document metadata &amp; screenshot detail
+            </summary>
+            <div className="rows mt-1">
+              <div className="row">
+                <label className="t" htmlFor="ex-proj-name">
+                  Project name
+                </label>
+                <input
+                  id="ex-proj-name"
+                  className="field sm:w-80"
+                  placeholder={run.title}
+                  value={meta.project_name}
+                  onChange={(e) => updateMeta({ project_name: e.target.value })}
+                />
+              </div>
+              <div className="row">
+                <label className="t" htmlFor="ex-proj-no">
+                  Project no
+                </label>
+                <input
+                  id="ex-proj-no"
+                  className="field sm:w-80"
+                  placeholder="e.g. PRJ-2026-01"
+                  value={meta.project_no}
+                  onChange={(e) => updateMeta({ project_no: e.target.value })}
+                />
+              </div>
+              <div className="row">
+                <label className="t" htmlFor="ex-created-by">
+                  Created by
+                </label>
+                <input
+                  id="ex-created-by"
+                  className="field sm:w-80"
+                  placeholder="e.g. QA Team"
+                  value={meta.created_by}
+                  onChange={(e) => updateMeta({ created_by: e.target.value })}
+                />
+              </div>
+              <div className="row">
+                <div>
+                  <span className="t">Screenshot detail</span>
+                  <span className="d">Controls how many step screenshots are embedded in Result Documentation.</span>
+                </div>
+                <Segmented
+                  label="Screenshot detail"
+                  options={[["all", "All steps"], ["key", "Final only"]] as const}
+                  value={screenshotMode}
+                  onChange={setScreenshotMode}
+                />
+              </div>
+            </div>
+          </details>
+
+          <div className="rows">
+            <div className="deliv-row">
+              <div>
+                <span className="t">SIT Test Script (4-sheet template)</span>
+                <span className="d">RTM, Test Script, Defect List, and Notes.</span>
+                {!gsConnected && (
+                  <div className="mt-1 text-[13px] text-mute">
+                    Google Sheets not connected —{" "}
+                    <a href="#/settings" className="text-acc underline">
+                      connect in Settings
+                    </a>
+                    .
+                  </div>
+                )}
+                {sheetLink && (
+                  <div className="mt-1.5">
+                    <a href={sheetLink.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[13.5px] font-medium text-acc underline">
+                      <Icon name="external" size={14} /> Open &ldquo;{sheetLink.title}&rdquo; in Google Sheets
+                    </a>
+                  </div>
+                )}
+              </div>
+              <div className="deliv-actions">
+                <button
+                  type="button"
+                  className="ghost sm"
+                  disabled={!gsConnected || exporting !== null}
+                  onClick={() => void exportGoogleSheets()}
+                >
+                  <Icon name="external" size={14} />
+                  {exporting === "gsheets" ? "Uploading…" : "Export to Google Sheets"}
+                </button>
+                <button
+                  type="button"
+                  className="ghost sm"
+                  disabled={exporting !== null}
+                  onClick={() => void exportSheet("xlsx")}
+                >
+                  <Icon name="sheet" size={14} />
+                  {exporting === "sheet:xlsx" ? "Exporting…" : "Download .xlsx"}
+                </button>
+                <button
+                  type="button"
+                  className="ghost sm"
+                  disabled={exporting !== null}
+                  onClick={() => void exportSheet("csv")}
+                >
+                  <Icon name="download" size={14} />
+                  {exporting === "sheet:csv" ? "Exporting…" : "Download .csv"}
+                </button>
+              </div>
+            </div>
+
+            <div className="deliv-row">
+              <div>
+                <span className="t">SIT Sign-Off Summary</span>
+                <span className="d">Verdict, KPI summary, RTM, defects, and approval block.</span>
+              </div>
+              <div className="deliv-actions">
+                <button type="button" className="ghost sm" disabled={!r} onClick={() => void copy()}>
+                  <Icon name="copy" size={14} /> Copy Markdown
+                </button>
+                <button
+                  type="button"
+                  className="ghost sm"
+                  disabled={exporting !== null}
+                  onClick={() => void exportSignoff("pdf")}
+                >
+                  <Icon name="doc" size={14} />
+                  {exporting === "signoff:pdf" ? "Rendering…" : "Download .pdf"}
+                </button>
+                <button
+                  type="button"
+                  className="ghost sm"
+                  disabled={exporting !== null}
+                  onClick={() => void exportSignoff("docx")}
+                >
+                  <Icon name="doc" size={14} />
+                  {exporting === "signoff:docx" ? "Rendering…" : "Download .docx"}
+                </button>
+                <button
+                  type="button"
+                  className="ghost sm"
+                  disabled={exporting !== null}
+                  onClick={() => void exportSignoff("md")}
+                >
+                  <Icon name="download" size={14} />
+                  {exporting === "signoff:md" ? "Rendering…" : "Download .md"}
+                </button>
+              </div>
+            </div>
+
+            <div className="deliv-row">
+              <div>
+                <span className="t">SIT Result Documentation (with Screenshots)</span>
+                <span className="d">Step-by-step browser trajectory and annotated screenshots per test case.</span>
+              </div>
+              <div className="deliv-actions">
+                <button
+                  type="button"
+                  className="ghost sm"
+                  disabled={exporting !== null}
+                  onClick={() => void exportEvidence("docx")}
+                >
+                  <Icon name="doc" size={14} />
+                  {exporting === "evidence:docx" ? "Rendering…" : "Download .docx"}
+                </button>
+                <button
+                  type="button"
+                  className="ghost sm"
+                  disabled={exporting !== null}
+                  onClick={() => void exportEvidence("pdf")}
+                >
+                  <Icon name="doc" size={14} />
+                  {exporting === "evidence:pdf" ? "Rendering…" : "Download .pdf"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
       )}
     </PageFrame>
   );

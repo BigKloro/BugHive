@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, asynccontextmanager
 from datetime import UTC, datetime
@@ -14,14 +15,15 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
 import anyio
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from app.agents.graph import stream_test_generation
-from app.agents.schemas import Severity
+from app.agents.nodes import regenerate_single_test_case
+from app.agents.schemas import Severity, SpecNote
 from app.browser.agent import PlaywrightBrowserAgent, stream_parallel_suite
 from app.browser.schemas import BrowserRunRequest
 from app.core.cli_llm import create_cli_model
@@ -32,14 +34,38 @@ from app.core.config import (
     is_provider_available,
 )
 from app.core.db import SitDatabase
+from app.core.jira import JiraError, fetch_issue
 from app.rag.corpus_gen import generate_demo_corpus
 from app.rag.ingest import ingest_corpus, ingest_custom_spec
+from app.rag.pdf_import import PdfExtractResult, PdfImportError, extract_prd_pdf
 from app.rag.retriever import HybridRetriever
 from app.rag.schemas import CustomSpecUploadRequest, SearchRequest, SearchResponse
-from app.signoff.generator import generate_signoff_report
+from app.signoff.documents import (
+    render_evidence_docx,
+    render_evidence_pdf,
+    render_signoff_docx,
+    render_signoff_pdf,
+)
+from app.signoff.export_sheet import export_csv, export_xlsx
+from app.signoff.generator import (
+    _fallback_narrative,
+    compute_signoff_facts,
+    generate_signoff_report,
+    render_markdown,
+)
+from app.signoff.google_sheets import (
+    GoogleSheetsError,
+    build_oauth_url,
+    complete_oauth_callback,
+    disconnect_google,
+    google_status,
+    upload_xlsx_as_google_sheet,
+)
 
 _SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _BUSY_STATUSES = {"generating", "executing"}
+_GOOGLE_OAUTH_STATES: dict[str, float] = {}
+_OAUTH_STATE_TTL_SECONDS = 900.0
 
 BrowserAgentBuilder = Callable[[Path], PlaywrightBrowserAgent]
 
@@ -104,6 +130,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],
 )
 
 
@@ -127,6 +154,7 @@ class RunCreate(BaseModel):
     feature_query: str = ""
     persona: str = "standard_user"
     model_pairing: ModelPairingConfig | None = None
+    spec_notes: list[SpecNote] = Field(default_factory=list)
 
     @field_validator("target_url")
     @classmethod
@@ -144,6 +172,7 @@ class RunUpdate(BaseModel):
     feature_query: str | None = None
     persona: str | None = None
     model_pairing: ModelPairingConfig | None = None
+    spec_notes: list[SpecNote] | None = None
 
     @field_validator("target_url")
     @classmethod
@@ -181,6 +210,29 @@ class ExecuteRequest(BaseModel):
 
 class IngestRequest(BaseModel):
     recreate: bool = False
+
+
+class RegenerateCaseRequest(BaseModel):
+    instruction: str = Field(default="", max_length=500)
+
+
+class ExportMetaBody(BaseModel):
+    project_name: str = Field(default="", max_length=200)
+    project_no: str = Field(default="", max_length=100)
+    created_by: str = Field(default="", max_length=150)
+
+
+class SheetExportRequest(ExportMetaBody):
+    format: Literal["xlsx", "csv"] = "xlsx"
+
+
+class SignoffExportRequest(ExportMetaBody):
+    format: Literal["pdf", "docx", "md"] = "pdf"
+
+
+class EvidenceExportRequest(ExportMetaBody):
+    format: Literal["docx", "pdf"] = "docx"
+    screenshot_mode: Literal["all", "key"] = "all"
 
 
 # ---------------------------------------------------------------- helpers
@@ -240,6 +292,18 @@ def _store_unavailable(exc: Exception) -> HTTPException:
     )
 
 
+def _safe_slug(text: str, fallback: str = "sit-run") -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+    return slug[:48].strip("-") or fallback
+
+
+def _prune_oauth_states() -> None:
+    now = time.monotonic()
+    expired = [k for k, ts in _GOOGLE_OAUTH_STATES.items() if now - ts > _OAUTH_STATE_TTL_SECONDS]
+    for k in expired:
+        _GOOGLE_OAUTH_STATES.pop(k, None)
+
+
 # ---------------------------------------------------------------- health & providers
 
 
@@ -251,6 +315,7 @@ def health(request: Request) -> dict[str, Any]:
         points: int | None = make_retriever().collection_points_count()
     except Exception:  # noqa: BLE001
         points = None
+    cfg = get_settings()
     return {
         "status": "ok",
         "providers": {
@@ -258,13 +323,78 @@ def health(request: Request) -> dict[str, Any]:
             "agy": is_provider_available("agy"),
         },
         "qdrant_points": points,
-        "default_pairing": get_settings().default_model_pairing().model_dump(mode="json"),
+        "default_pairing": cfg.default_model_pairing().model_dump(mode="json"),
+        "jira": cfg.jira_enabled,
+        "google_sheets": google_status(cfg),
     }
 
 
 @app.get("/api/providers")
 def providers() -> dict[str, object]:
     return get_provider_catalog()
+
+
+# ---------------------------------------------------------------- integrations (Jira, PDF, Google)
+
+
+@app.get("/api/google/status")
+def get_google_status() -> dict[str, Any]:
+    return google_status()
+
+
+@app.get("/api/google/auth-url")
+def get_google_auth_url() -> dict[str, str]:
+    _prune_oauth_states()
+    try:
+        url, state = build_oauth_url()
+    except GoogleSheetsError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    _GOOGLE_OAUTH_STATES[state] = time.monotonic()
+    return {"url": url}
+
+
+@app.get("/api/google/callback")
+def google_oauth_callback(
+    code: str = "",
+    state: str = "",
+    error: str | None = None,
+) -> RedirectResponse:
+    _prune_oauth_states()
+    if error:
+        raise HTTPException(status_code=400, detail=f"Google OAuth declined: {error}")
+    issued_at = _GOOGLE_OAUTH_STATES.pop(state, None)
+    if issued_at is None or (time.monotonic() - issued_at) > _OAUTH_STATE_TTL_SECONDS:
+        raise HTTPException(status_code=400, detail="Invalid or expired Google OAuth state.")
+    try:
+        complete_oauth_callback(code=code, state=state, expected_state=state)
+    except GoogleSheetsError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return RedirectResponse("http://localhost:3000/#/settings?google=connected", status_code=302)
+
+
+@app.post("/api/google/disconnect")
+def post_google_disconnect() -> dict[str, bool]:
+    disconnect_google()
+    return {"disconnected": True}
+
+
+@app.get("/api/jira/issue")
+def get_jira_issue(key: str) -> dict[str, Any]:
+    try:
+        return fetch_issue(key)
+    except JiraError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@app.post("/api/specs/import-pdf", response_model=PdfExtractResult)
+async def import_prd_pdf(file: Annotated[UploadFile, File()]) -> PdfExtractResult:
+    raw = await file.read()
+    try:
+        return await anyio.to_thread.run_sync(
+            lambda: extract_prd_pdf(raw, filename=file.filename or "prd.pdf")
+        )
+    except PdfImportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
 
 # ---------------------------------------------------------------- local RAG
@@ -398,6 +528,40 @@ async def replace_test_cases(run_id: str, body: TestCasesReplace, db: DbDep) -> 
     return await _require_run(db, run_id)
 
 
+@app.post("/api/runs/{run_id}/test-cases/{case_id}/regenerate")
+async def regenerate_test_case(
+    run_id: str,
+    case_id: str,
+    body: RegenerateCaseRequest,
+    db: DbDep,
+    llm_factory: LlmFactoryDep,
+) -> dict[str, Any]:
+    run = await _require_run(db, run_id)
+    _require_idle(run)
+    target_case = next((tc for tc in run["test_cases"] if tc["id"] == case_id), None)
+    if target_case is None:
+        raise HTTPException(status_code=404, detail="Test case not found.")
+
+    try:
+        updated_case = await regenerate_single_test_case(
+            run=run,
+            target_case=target_case,
+            instruction=body.instruction,
+            llm_factory=llm_factory,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    await db.update_single_test_case(run_id, case_id, updated_case)
+    await db.clear_executions(run_id, [case_id])
+    extra_fields: dict[str, Any] = {"signoff": None}
+    if run["status"] == "signed_off":
+        remaining = [e for e in run["executions"] if e["test_case_id"] != case_id]
+        extra_fields["status"] = "completed" if remaining else "planned"
+    await db.update_run_fields(run_id, **extra_fields)
+    return await _require_run(db, run_id)
+
+
 # ---------------------------------------------------------------- generate (SSE)
 
 
@@ -442,6 +606,7 @@ async def generate_test_cases(
                         await db.update_run_fields(
                             run_id,
                             requirements=data["requirements"],
+                            spec_notes=data.get("spec_notes", []),
                             swarm_events=events,
                             signoff=None,
                             status="planned",
@@ -470,6 +635,7 @@ async def execute_test_cases(
     db: DbDep,
     artifacts_dir: ArtifactsDirDep,
     agent_builder: AgentBuilderDep,
+    llm_factory: LlmFactoryDep,
 ) -> StreamingResponse:
     run = await _require_run(db, run_id)
     _require_idle(run)
@@ -526,10 +692,46 @@ async def execute_test_cases(
                         )
                         executed += 1
                     yield _sse(ev["event"], data)
+
+            report: dict[str, Any] | None = None
+            if executed > 0:
+                fresh_run = await db.get_run(run_id)
+                assert fresh_run is not None
+                working_ev = {
+                    "event": "swarm.agent_status",
+                    "data": {
+                        "agent": "signoff-author",
+                        "role": "Sign-Off Author",
+                        "model": pairing.signoff_model,
+                        "status": "working",
+                        "detail": "Synthesizing sign-off summary...",
+                        "timestamp": _now_iso(),
+                    },
+                }
+                events.append(working_ev)
+                yield _sse(working_ev["event"], working_ev["data"])
+
+                report = await generate_signoff_report(fresh_run, llm_factory=llm_factory)
+                done_ev = {
+                    "event": "swarm.agent_status",
+                    "data": {
+                        "agent": "signoff-author",
+                        "role": "Sign-Off Author",
+                        "model": pairing.signoff_model,
+                        "status": "done",
+                        "detail": f"Verdict {report['verdict']}",
+                        "timestamp": _now_iso(),
+                    },
+                }
+                events.append(done_ev)
+                yield _sse(done_ev["event"], done_ev["data"])
+
             await db.update_run_fields(
-                run_id, status="completed", swarm_events=events, signoff=None
+                run_id, status="completed", swarm_events=events, signoff=report
             )
             finished = True
+            if report is not None:
+                yield _sse("signoff.completed", {"run_id": run_id, "verdict": report["verdict"]})
             yield _sse(
                 "execution.completed",
                 {"run_id": run_id, "status": "completed", "executed": executed},
@@ -557,6 +759,149 @@ async def signoff_run(run_id: str, db: DbDep, llm_factory: LlmFactoryDep) -> dic
     report = await generate_signoff_report(run, llm_factory=llm_factory)
     await db.update_run_fields(run_id, signoff=report, status="signed_off")
     return report
+
+
+# ---------------------------------------------------------------- exports & deliverables
+
+
+@app.post("/api/runs/{run_id}/export/sheet")
+async def export_run_sheet(
+    run_id: str,
+    body: SheetExportRequest,
+    db: DbDep,
+) -> Response:
+    run = await _require_run(db, run_id)
+    slug = _safe_slug(body.project_name or run["title"])
+    if body.format == "csv":
+        content = export_csv(run).encode("utf-8")
+        media_type = "text/csv; charset=utf-8"
+        filename = f"{slug}-sit-script.csv"
+    else:
+        content = export_xlsx(
+            run,
+            project_name=body.project_name,
+            project_no=body.project_no,
+            created_by=body.created_by,
+        )
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        filename = f"{slug}-sit-script.xlsx"
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/runs/{run_id}/export/google-sheets")
+async def export_run_google_sheets(
+    run_id: str,
+    body: ExportMetaBody,
+    db: DbDep,
+) -> dict[str, str]:
+    run = await _require_run(db, run_id)
+    xlsx_bytes = export_xlsx(
+        run,
+        project_name=body.project_name,
+        project_no=body.project_no,
+        created_by=body.created_by,
+    )
+    sheet_title = f"{(body.project_name or run['title'] or run_id).strip()} - SIT Script"
+    try:
+        return await anyio.to_thread.run_sync(
+            lambda: upload_xlsx_as_google_sheet(xlsx_bytes, title=sheet_title)
+        )
+    except GoogleSheetsError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@app.post("/api/runs/{run_id}/export/signoff")
+async def export_run_signoff(
+    run_id: str,
+    body: SignoffExportRequest,
+    db: DbDep,
+) -> Response:
+    run = await _require_run(db, run_id)
+    report = run.get("signoff")
+    if not report:
+        facts = compute_signoff_facts(run)
+        summary, note = _fallback_narrative(facts)
+        report = {
+            **facts,
+            "executive_summary": summary,
+            "release_recommendation_note": note,
+            "llm_used": False,
+            "generated_at": _now_iso(),
+        }
+        report["markdown_report"] = render_markdown(run, report)
+
+    slug = _safe_slug(body.project_name or run["title"])
+    if body.format == "md":
+        md = report.get("markdown_report") or render_markdown(run, report)
+        content = md.encode("utf-8")
+        media_type = "text/markdown; charset=utf-8"
+    elif body.format == "docx":
+        content = render_signoff_docx(
+            run,
+            report,
+            project_name=body.project_name,
+            project_no=body.project_no,
+            created_by=body.created_by,
+        )
+        media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    else:
+        content = await render_signoff_pdf(
+            run,
+            report,
+            project_name=body.project_name,
+            project_no=body.project_no,
+            created_by=body.created_by,
+        )
+        media_type = "application/pdf"
+
+    filename = f"{slug}-sit-signoff.{body.format}"
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/runs/{run_id}/export/evidence")
+async def export_run_evidence(
+    run_id: str,
+    body: EvidenceExportRequest,
+    db: DbDep,
+    artifacts_dir: ArtifactsDirDep,
+) -> Response:
+    run = await _require_run(db, run_id)
+    slug = _safe_slug(body.project_name or run["title"])
+    if body.format == "docx":
+        content = render_evidence_docx(
+            run,
+            artifacts_dir=artifacts_dir,
+            screenshot_mode=body.screenshot_mode,
+            project_name=body.project_name,
+            project_no=body.project_no,
+            created_by=body.created_by,
+        )
+        media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    else:
+        content = await render_evidence_pdf(
+            run,
+            artifacts_dir=artifacts_dir,
+            screenshot_mode=body.screenshot_mode,
+            project_name=body.project_name,
+            project_no=body.project_no,
+            created_by=body.created_by,
+        )
+        media_type = "application/pdf"
+
+    filename = f"{slug}-sit-evidence.{body.format}"
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 # ---------------------------------------------------------------- artifacts

@@ -131,6 +131,7 @@ async def stream_test_generation(
         "revisions": {dim: 0 for dim in ALL_DIMENSIONS},
         "pending_revisions": [],
         "final_test_cases": [],
+        "spec_notes": [],
     }
 
     yield {
@@ -309,6 +310,7 @@ async def stream_test_generation(
                         "requirements": requirements_out,
                         "test_cases": cases,
                         "verdicts": verdicts_out,
+                        "spec_notes": payload.get("spec_notes", []),
                         "timestamp": _now_iso(),
                     },
                 }

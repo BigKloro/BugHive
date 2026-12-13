@@ -1,10 +1,21 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { CreateRunRequest, ExecuteRequest, HealthResponse, ProviderCatalog, Run, RunSummary, StreamEvent, TestCase, TestCaseInput } from "@/types/api";
-import { api } from "@/lib/api";
+import type {
+  CreateRunRequest,
+  ExecuteRequest,
+  HealthResponse,
+  ProviderCatalog,
+  Run,
+  RunSummary,
+  RunUpdate,
+  StreamEvent,
+  TestCase,
+  TestCaseInput,
+} from "@/types/api";
+import { api, downloadBlob } from "@/lib/api";
 import { applyEvent, emptyView, SIGNOFF_AGENT, viewFromRun, type SwarmView } from "@/lib/swarm";
-import { errorMessage, Icon, PageFrame } from "@/components/ui";
+import { errorMessage, Icon, PageFrame, prefs } from "@/components/ui";
 import Sidebar, { type StepNavItem } from "@/components/Sidebar";
 import HiveDrawer from "@/components/HiveDrawer";
 import NewRun from "@/components/steps/NewRun";
@@ -15,7 +26,10 @@ import Execute from "@/components/steps/Execute";
 import Signoff from "@/components/steps/Signoff";
 import Settings from "@/components/steps/Settings";
 
-type Route = { page: "new" } | { page: "settings" } | { page: "run"; id: string; step: number | null; test: string | null };
+type Route =
+  | { page: "new" }
+  | { page: "settings"; googleConnected?: boolean }
+  | { page: "run"; id: string; step: number | null; test: string | null };
 type Live = { runId: string; kind: "generate" | "execute"; since: number; ctrl: AbortController; plan: string[] };
 
 const STEPS = ["Scope", "Generate", "Review", "Execute", "Sign-off"] as const;
@@ -26,10 +40,33 @@ const LOCK_WHY: Record<number, string> = {
   5: "Locked: run the tests first",
 };
 
+const REGEN_PRESETS: ReadonlyArray<{ label: string; instruction: string }> = [
+  {
+    label: "Tighten assertions",
+    instruction: "Make the expected observable assertion concrete and unambiguously verifiable with exact visible text, URL, count, or state.",
+  },
+  {
+    label: "Add negative / edge check",
+    instruction: "Focus on an invalid input, boundary condition, or error handling path with a clear expected error state.",
+  },
+  {
+    label: "Align to target persona",
+    instruction: "Tailor preconditions, permissions, and navigation steps specifically for the configured test persona.",
+  },
+  {
+    label: "Simplify browser steps",
+    instruction: "Simplify the navigation goal into fewer, clearer browser actions that complete reliably within the 15-step cap.",
+  },
+];
+
 function parseHash(hash: string): Route | null {
-  const [head, id, step, test] = hash.replace(/^#\/?/, "").split("/");
+  const [pathPart, queryPart] = hash.replace(/^#\/?/, "").split("?");
+  const [head, id, step, test] = pathPart.split("/");
   if (head === "new") return { page: "new" };
-  if (head === "settings") return { page: "settings" };
+  if (head === "settings") {
+    const params = new URLSearchParams(queryPart ?? "");
+    return { page: "settings", googleConnected: params.get("google") === "connected" };
+  }
   if (head === "run" && id) return { page: "run", id, step: Number(step) || null, test: test ? decodeURIComponent(test) : null };
   return null;
 }
@@ -72,7 +109,12 @@ export default function Workspace() {
   const [live, setLive] = useState<Live | null>(null);
   const [stopped, setStopped] = useState<string | null>(null);
   const [genCount, setGenCount] = useState(0);
+  const [regenCount, setRegenCount] = useState(0);
   const [busy, setBusy] = useState<"create" | "signoff" | "delete" | null>(null);
+  const [exportingSheet, setExportingSheet] = useState<"xlsx" | "csv" | null>(null);
+  const [regenTarget, setRegenTarget] = useState<{ runId: string; tc: TestCase } | null>(null);
+  const [regenInstruction, setRegenInstruction] = useState("");
+  const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hiveOpen, setHiveOpen] = useState(false);
   const [sideOpen, setSideOpen] = useState(false);
@@ -83,6 +125,8 @@ export default function Workspace() {
   const liveView = useRef<SwarmView>(emptyView());
   const hiveBtn = useRef<HTMLButtonElement>(null);
   const menuBtn = useRef<HTMLButtonElement>(null);
+  const regenInputRef = useRef<HTMLTextAreaElement>(null);
+  const regenReturnFocusRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     runRef.current = run;
   }, [run]);
@@ -118,6 +162,24 @@ export default function Workspace() {
     return () => window.removeEventListener("hashchange", onHash);
   }, [refreshHealth, refreshRuns]);
 
+  // Refresh health after returning from Google OAuth callback.
+  const googleConnectedRoute = route?.page === "settings" && Boolean(route.googleConnected);
+  useEffect(() => {
+    if (!googleConnectedRoute) return;
+    let cancelled = false;
+    api.health().then(
+      (h) => {
+        if (cancelled) return;
+        setHealth(h);
+        setOffline(false);
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [googleConnectedRoute]);
+
   // Empty hash: open the newest run, or the new-run page.
   useEffect(() => {
     if (route === null && runs !== null && !parseHash(window.location.hash)) {
@@ -144,17 +206,23 @@ export default function Workspace() {
     };
   }, [routeRunId, showRun]);
 
-  const reload = async (id: string) => {
-    const r = await api.getRun(id);
-    if (runRef.current?.id === id) showRun(r);
-    await refreshRuns();
-  };
+  const reload = useCallback(
+    async (id: string) => {
+      const r = await api.getRun(id);
+      if (runRef.current?.id === id) showRun(r);
+      await refreshRuns();
+    },
+    [refreshRuns, showRun],
+  );
 
   // ---- streams ----
   const onStreamEvent = (ev: StreamEvent) => {
     liveView.current = applyEvent(liveView.current, ev);
     if (runRef.current?.id === liveRunId.current) setView(liveView.current);
     if (ev.event === "error") setError(ev.data.detail);
+    if (ev.event === "signoff.completed" || ev.event === "execution.completed") {
+      void reload(ev.data.run_id).catch(() => undefined);
+    }
   };
 
   const stream = async (current: Run, kind: Live["kind"], plan: string[], start: (signal: AbortSignal) => Promise<void>, base: SwarmView) => {
@@ -227,7 +295,7 @@ export default function Workspace() {
       go(`#/run/${r.id}/1`);
     });
 
-  const patchRun = async (current: Run, fields: Partial<CreateRunRequest>): Promise<boolean> => {
+  const patchRun = async (current: Run, fields: RunUpdate): Promise<boolean> => {
     try {
       const updated = await api.updateRun(current.id, fields);
       if (runRef.current?.id === current.id) setRun(updated);
@@ -248,6 +316,46 @@ export default function Workspace() {
     } catch (e) {
       setError(errorMessage(e));
       return null;
+    }
+  };
+
+  const openRegenerate = (runId: string, tc: TestCase) => {
+    regenReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setRegenInstruction("");
+    setRegenTarget({ runId, tc });
+  };
+
+  const submitRegenerate = async () => {
+    if (!regenTarget || regeneratingId) return;
+    const { runId, tc } = regenTarget;
+    setRegeneratingId(tc.id);
+    setError(null);
+    try {
+      const updated = await api.regenerateTestCase(runId, tc.id, regenInstruction.trim());
+      if (runRef.current?.id === runId) showRun(updated);
+      setRegenCount((n) => n + 1);
+      setRegenTarget(null);
+      setAnnounce(`Regenerated ${tc.test_id}`);
+      void refreshRuns();
+    } catch (e) {
+      setError(errorMessage(e));
+      setRegenTarget(null);
+    } finally {
+      setRegeneratingId(null);
+    }
+  };
+
+  const exportSheet = async (current: Run, format: "xlsx" | "csv") => {
+    setExportingSheet(format);
+    setError(null);
+    try {
+      const meta = prefs.exportMeta(current.title);
+      const { blob, filename } = await api.exportSheet(current.id, { format, ...meta });
+      downloadBlob(blob, filename);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setExportingSheet(null);
     }
   };
 
@@ -285,6 +393,7 @@ export default function Workspace() {
   const closeHive = useCallback(() => setHiveOpen(false), []);
   // Return focus once main is no longer inert (after the close renders).
   const hiveWasOpen = useRef(false);
+  const regenWasOpen = useRef(false);
   const restoreMenu = useRef(false);
   useEffect(() => {
     if (!sideOpen && restoreMenu.current) {
@@ -296,6 +405,23 @@ export default function Workspace() {
     if (hiveWasOpen.current && !hiveOpen) hiveBtn.current?.focus();
     hiveWasOpen.current = hiveOpen;
   }, [hiveOpen]);
+  useEffect(() => {
+    if (regenTarget) {
+      regenInputRef.current?.focus();
+    } else if (regenWasOpen.current) {
+      regenReturnFocusRef.current?.focus();
+      regenReturnFocusRef.current = null;
+    }
+    regenWasOpen.current = regenTarget !== null;
+  }, [regenTarget]);
+  useEffect(() => {
+    if (!regenTarget) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !regeneratingId) setRegenTarget(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [regenTarget, regeneratingId]);
   useEffect(() => {
     if (!sideOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -324,6 +450,7 @@ export default function Workspace() {
   const liveRuns: Record<string, Live["kind"]> = live ? { [live.runId]: live.kind } : {};
   const mineLive = current && live?.runId === current.id ? live : null;
   const wide = step !== null && step >= 3;
+  const modalOpen = regenTarget !== null;
 
   // Keep the URL honest when the requested step is locked or missing.
   useEffect(() => {
@@ -346,7 +473,15 @@ export default function Workspace() {
       />
     );
   } else if (route?.page === "settings") {
-    content = <Settings catalog={catalog} qdrantPoints={health?.qdrant_points ?? null} onIndexed={() => void refreshHealth()} />;
+    content = (
+      <Settings
+        catalog={catalog}
+        qdrantPoints={health?.qdrant_points ?? null}
+        googleSheets={health?.google_sheets ?? null}
+        googleJustConnected={route.googleConnected}
+        onIndexed={() => void refreshHealth()}
+      />
+    );
   } else if (route?.page === "run" && !current) {
     content = (
       <PageFrame label="Run" title="Loading run…" {...errorProps}>
@@ -361,9 +496,11 @@ export default function Workspace() {
           key={key}
           run={current}
           catalog={catalog}
+          jiraEnabled={Boolean(health?.jira)}
           locked={live !== null || busy !== null}
           {...errorProps}
           onPatch={(f) => patchRun(current, f)}
+          onIndexed={() => void refreshHealth()}
           onGenerate={() => generate(current)}
           onDelete={() => deleteRun(current)}
         />
@@ -385,12 +522,18 @@ export default function Workspace() {
     else if (step === 3)
       content = (
         <Review
-          key={`${key}:${genCount}`}
+          key={`${key}:${genCount}:${regenCount}`}
           testCases={current.test_cases}
-          requirementIds={current.requirements.map((r) => r.req_id)}
+          requirements={current.requirements}
+          specNotes={current.spec_notes ?? []}
           locked={mineLive !== null}
+          regeneratingId={regeneratingId}
+          exportingFormat={exportingSheet}
           {...errorProps}
           onSave={(cases) => saveCases(current, cases)}
+          onPatchNotes={(notes) => patchRun(current, { spec_notes: notes })}
+          onRequestRegenerate={(tc) => openRegenerate(current.id, tc)}
+          onExportSheet={(format) => exportSheet(current, format)}
           onContinue={() => go(`#/run/${current.id}/4`)}
         />
       );
@@ -414,6 +557,7 @@ export default function Workspace() {
         <Signoff
           key={key}
           run={current}
+          googleSheets={health?.google_sheets ?? null}
           busy={busy === "signoff"}
           {...errorProps}
           onGenerate={() => void signoff(current)}
@@ -441,61 +585,145 @@ export default function Workspace() {
 
   return (
     <>
-    <div className="app">
-      <Sidebar
-        runs={runs ?? []}
-        runId={current?.id ?? null}
-        runTitle={current?.title ?? null}
-        step={step}
-        steps={navSteps}
-        liveRuns={liveRuns}
-        page={route?.page ?? "run"}
-        health={health}
-        offline={offline}
-        open={sideOpen}
-        inert={(mobile && !sideOpen) || hiveOpen}
-        onLocked={setAnnounce}
-      />
-      {sideOpen && (
-        <div
-          className="backdrop"
-          aria-hidden="true"
-          onClick={() => {
-            setSideOpen(false);
-            restoreMenu.current = true;
-          }}
+      <div className="app">
+        <Sidebar
+          runs={runs ?? []}
+          runId={current?.id ?? null}
+          runTitle={current?.title ?? null}
+          step={step}
+          steps={navSteps}
+          liveRuns={liveRuns}
+          page={route?.page ?? "run"}
+          health={health}
+          offline={offline}
+          open={sideOpen}
+          inert={(mobile && !sideOpen) || hiveOpen || modalOpen}
+          onLocked={setAnnounce}
         />
-      )}
+        {sideOpen && (
+          <div
+            className="backdrop"
+            aria-hidden="true"
+            onClick={() => {
+              setSideOpen(false);
+              restoreMenu.current = true;
+            }}
+          />
+        )}
 
-      <main className={`main ${wide ? "wide" : ""}`} inert={hiveOpen || (mobile && sideOpen)}>
-        <div className="top">
-          <div className="wrap flex min-h-14 items-center gap-3">
-            <button ref={menuBtn} type="button" className="menu" aria-label="Open sidebar" aria-controls="sidebar" aria-expanded={sideOpen} onClick={() => setSideOpen(true)}>
-              <Icon name="menu" size={20} />
-            </button>
-            <div className="truncate text-[13.5px] text-mute [&_b]:font-semibold [&_b]:text-ink">{crumb}</div>
-            <button
-              ref={hiveBtn}
-              type="button"
-              className="ghost ml-auto"
-              aria-expanded={hiveOpen}
-              aria-controls="hive"
-              aria-label={live ? "Hive, live activity" : "Hive"}
-              onClick={() => setHiveOpen(true)}
-            >
-              <Icon name="hex" />
-              Hive
-              {mineLive && <span className="live-badge">Live</span>}
-            </button>
+        <main className={`main ${wide ? "wide" : ""}`} inert={hiveOpen || (mobile && sideOpen) || modalOpen}>
+          <div className="top">
+            <div className="wrap flex min-h-14 items-center gap-3">
+              <button ref={menuBtn} type="button" className="menu" aria-label="Open sidebar" aria-controls="sidebar" aria-expanded={sideOpen} onClick={() => setSideOpen(true)}>
+                <Icon name="menu" size={20} />
+              </button>
+              <div className="truncate text-[13.5px] text-mute [&_b]:font-semibold [&_b]:text-ink">{crumb}</div>
+              <button
+                ref={hiveBtn}
+                type="button"
+                className="ghost ml-auto"
+                aria-expanded={hiveOpen}
+                aria-controls="hive"
+                aria-label={live ? "Hive, live activity" : "Hive"}
+                onClick={() => setHiveOpen(true)}
+              >
+                <Icon name="hex" />
+                Hive
+                {mineLive && <span className="live-badge">Live</span>}
+              </button>
+            </div>
           </div>
-        </div>
-        {content}
-      </main>
-    </div>
+          {content}
+        </main>
+      </div>
 
       <div id="hive">
         <HiveDrawer open={hiveOpen} onClose={closeHive} view={view} pairing={current?.model_pairing ?? null} runTitle={current?.title ?? null} />
       </div>
+
+      {regenTarget && (
+        <>
+          <div
+            className="backdrop modal-backdrop"
+            aria-hidden="true"
+            onClick={() => !regeneratingId && setRegenTarget(null)}
+          />
+          <div className="modal-wrap" role="dialog" aria-modal="true" aria-labelledby="regen-title">
+            <div className="modal">
+              <div className="modal-head">
+                <span id="regen-title">
+                  Regenerate <span className="mono">{regenTarget.tc.test_id}</span>
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Close regenerate dialog"
+                  disabled={regeneratingId !== null}
+                  onClick={() => setRegenTarget(null)}
+                >
+                  <Icon name="x" />
+                </button>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void submitRegenerate();
+                }}
+              >
+                <div className="modal-body">
+                  <div className="text-[13.5px] text-mute">
+                    <b className="text-ink">{regenTarget.tc.title}</b>
+                  </div>
+                  <div>
+                    <div className="mb-1.5 text-[13px] font-medium text-mute">Quick presets</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {REGEN_PRESETS.map((p) => (
+                        <button
+                          key={p.label}
+                          type="button"
+                          className="chip-btn choice"
+                          aria-pressed={regenInstruction.trim() === p.instruction}
+                          disabled={regeneratingId !== null}
+                          onClick={() => setRegenInstruction(p.instruction)}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <label className="grid gap-1.5 text-[13.5px] text-mute">
+                    <span>Instruction (optional, max 500 chars)</span>
+                    <textarea
+                      ref={regenInputRef}
+                      className="field min-h-24"
+                      maxLength={500}
+                      disabled={regeneratingId !== null}
+                      placeholder="Leave blank to sharpen the navigation goal and assertions, or describe what to change…"
+                      value={regenInstruction}
+                      onChange={(e) => setRegenInstruction(e.target.value)}
+                    />
+                  </label>
+                </div>
+                <div className="modal-foot">
+                  <button
+                    type="button"
+                    className="ghost sm"
+                    disabled={regeneratingId !== null}
+                    onClick={() => setRegenTarget(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" className="primary" disabled={regeneratingId !== null}>
+                    <Icon name={regeneratingId ? "spin" : "sparkle"} />
+                    {regeneratingId ? "Regenerating…" : "Regenerate case"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </>
+      )}
+
       <div className="sr" aria-live="polite">
         {announce}
       </div>

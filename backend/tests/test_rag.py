@@ -51,6 +51,14 @@ def test_parse_pasted_spec_plain_text_and_empty() -> None:
     heading_only = parse_pasted_spec("# Only a heading")
     assert [(r.req_id, r.title) for r in heading_only] == [("SPEC-01", "Only a heading")]
 
+    jira_heading = parse_pasted_spec(
+        "# DEMO-101 Checkout summary\nTotal includes tax.\n## Overview\nSee ABC-999 and ISO-9001 in body prose."
+    )
+    assert [(r.req_id, r.title) for r in jira_heading] == [
+        ("DEMO-101", "Checkout summary"),
+        ("SPEC-02", "Overview"),
+    ]
+
 
 def test_chunk_markdown_text_keeps_headings_and_windows_long_text() -> None:
     body = "# Title\n## Login\nUsers sign in.\n## Checkout\nTotals include tax."

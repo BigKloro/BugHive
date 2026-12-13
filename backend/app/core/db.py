@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS sit_runs (
     model_pairing_json TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'draft',
     requirements_json TEXT NOT NULL DEFAULT '[]',
+    spec_notes_json TEXT NOT NULL DEFAULT '[]',
     swarm_events_json TEXT NOT NULL DEFAULT '[]',
     signoff_json TEXT,
     created_at TEXT NOT NULL,
@@ -88,6 +89,12 @@ class SitDatabase:
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("PRAGMA foreign_keys = ON;")
             await db.executescript(_SCHEMA_SQL)
+            cur = await db.execute("PRAGMA table_info(sit_runs);")
+            cols = {row[1] for row in await cur.fetchall()}
+            if "spec_notes_json" not in cols:
+                await db.execute(
+                    "ALTER TABLE sit_runs ADD COLUMN spec_notes_json TEXT NOT NULL DEFAULT '[]';"
+                )
             await db.commit()
 
     async def list_runs(self) -> list[dict[str, Any]]:
@@ -137,9 +144,9 @@ class SitDatabase:
                 INSERT INTO sit_runs (
                     id, title, target_url, preset, extra_allowed_hosts_json,
                     pasted_spec, use_rag, feature_query, persona,
-                    model_pairing_json, status, requirements_json,
+                    model_pairing_json, status, requirements_json, spec_notes_json,
                     swarm_events_json, signoff_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', '[]', '[]', NULL, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', '[]', ?, '[]', NULL, ?, ?)
                 """,
                 (
                     run_id,
@@ -152,6 +159,7 @@ class SitDatabase:
                     payload.get("feature_query", ""),
                     payload.get("persona", "standard_user"),
                     json.dumps(payload["model_pairing"]),
+                    json.dumps(payload.get("spec_notes", [])),
                     now,
                     now,
                 ),
@@ -177,6 +185,7 @@ class SitDatabase:
             "model_pairing": ("model_pairing_json", json.dumps),
             "status": ("status", lambda v: v),
             "requirements": ("requirements_json", json.dumps),
+            "spec_notes": ("spec_notes_json", json.dumps),
             "swarm_events": ("swarm_events_json", json.dumps),
             "signoff": ("signoff_json", lambda v: json.dumps(v) if v is not None else None),
             "updated_at": ("updated_at", lambda v: v),
@@ -243,6 +252,48 @@ class SitDatabase:
             await db.commit()
         run = await self.get_run(run_id)
         return run["test_cases"] if run else []
+
+    async def update_single_test_case(
+        self, run_id: str, case_id: str, fields: dict[str, Any]
+    ) -> bool:
+        col_map = {
+            "test_id": ("test_id", lambda v: v),
+            "dimension": ("dimension", lambda v: v),
+            "title": ("title", lambda v: v),
+            "severity": ("severity", lambda v: v),
+            "persona": ("persona", lambda v: v),
+            "preconditions": ("preconditions", lambda v: v),
+            "navigation_goal": ("navigation_goal", lambda v: v),
+            "expected_observable_assertion": ("expected_observable_assertion", lambda v: v),
+            "source_req_ids": ("source_req_ids_json", json.dumps),
+            "approved": ("approved", lambda v: 1 if v else 0),
+            "review_note": ("review_note", lambda v: v),
+        }
+        assignments: list[str] = []
+        values: list[Any] = []
+        for key, value in fields.items():
+            if key not in col_map:
+                continue
+            col, transform = col_map[key]
+            assignments.append(f"{col} = ?")
+            values.append(transform(value))
+        if not assignments:
+            return False
+        values.extend([run_id, case_id])
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                f"UPDATE test_cases SET {', '.join(assignments)} WHERE run_id = ? AND id = ?",
+                values,
+            )
+            if cursor.rowcount == 0:
+                await db.commit()
+                return False
+            await db.execute(
+                "UPDATE sit_runs SET updated_at = ? WHERE id = ?",
+                (_now_iso(), run_id),
+            )
+            await db.commit()
+            return True
 
     async def clear_executions(self, run_id: str, test_case_ids: list[str] | None = None) -> None:
         async with aiosqlite.connect(self.db_path) as db:
@@ -330,6 +381,7 @@ class SitDatabase:
                 "model_pairing": json.loads(row["model_pairing_json"]),
                 "status": row["status"],
                 "requirements": json.loads(row["requirements_json"]),
+                "spec_notes": json.loads(row["spec_notes_json"]),
                 "swarm_events": json.loads(row["swarm_events_json"]),
                 "signoff": json.loads(row["signoff_json"]) if row["signoff_json"] else None,
                 "test_cases": [

@@ -319,6 +319,22 @@ def render_markdown(run: dict[str, Any], report: dict[str, Any]) -> str:
     else:
         lines.append("_No coverage gaps._")
 
+    spec_notes = [
+        n
+        for n in (run.get("spec_notes") or [])
+        if isinstance(n, dict) and (str(n.get("label", "")).strip() or str(n.get("detail", "")).strip())
+    ]
+    if spec_notes:
+        lines += ["", "## Spec Assumptions & Ambiguities"]
+        for note in spec_notes:
+            kind = str(note.get("kind", "assumption")).strip() or "assumption"
+            label = str(note.get("label", "")).strip()
+            detail = str(note.get("detail", "")).strip()
+            if label and detail:
+                lines.append(f"- **[{kind}] {label}:** {detail}")
+            else:
+                lines.append(f"- **[{kind}]** {label or detail}")
+
     source = "LLM narrative" if report["llm_used"] else "deterministic fallback narrative"
     lines += [
         "",
