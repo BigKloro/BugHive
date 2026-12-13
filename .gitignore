@@ -25,3 +25,6 @@ frontend/out/
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+# Agent project context (local handoff notes, not shipped)
+context/
