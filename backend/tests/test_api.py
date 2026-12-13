@@ -19,6 +19,7 @@ from app.browser.schemas import BrowserRunRequest, BrowserRunResult, StepRecord
 from app.core.db import SitDatabase
 from app.main import (
     app,
+    effective_concurrency,
     get_agent_builder,
     get_artifacts_dir,
     get_db,
@@ -273,3 +274,8 @@ def test_execute_rejects_empty_selection_and_busy_runs(client: TestClient) -> No
     asyncio.run(db.update_run_fields(rid, status="executing"))
     assert client.post(f"/api/runs/{rid}/generate").status_code == 409
     assert client.patch(f"/api/runs/{rid}", json={"title": "x"}).status_code == 409
+
+
+def test_agy_runs_one_browser_at_a_time() -> None:
+    assert effective_concurrency("agy", 3) == 1
+    assert effective_concurrency("claude_code", 3) == 3

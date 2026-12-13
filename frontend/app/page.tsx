@@ -357,6 +357,7 @@ export default function Workspace() {
                   testCases={run.test_cases}
                   results={view.results}
                   preset={run.preset}
+                  provider={run.model_pairing.provider}
                   busy={busy !== null}
                   onSave={(cases) => saveCases(run, cases)}
                   onExecute={(req) => execute(run, req)}
