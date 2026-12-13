@@ -12,6 +12,15 @@ Read context/DECISIONS.md before changing a design choice.
 - Enforce Browser Agent safety limits on every run: max step cap (`15`), state-action loop detection, per-run dynamic host allowlist locked to the target URL origin (plus explicit user-allowed hosts), no real payment interactions, `<untrusted_page_data>` prompt-injection delimiters, and `[REDACTED]` password masking.
 - Compute SIT Sign-Off verdicts (`GO`, `CONDITIONAL_GO`, `NO_GO`) and the Requirement Traceability Matrix deterministically from real execution artifacts; never let an LLM fabricate test results.
 
+## Gotchas (verified)
+- Python is `.venv/Scripts/python.exe` (not on PATH). `./start.ps1` runs the backend without reload: restart it after backend edits.
+- Claude model ids are pinned to 5.5 (`claude-sonnet-5-5`, `claude-opus-5-5`, `claude-haiku-5-5`); effort is a `:level` suffix turned into `--effort`. agy encodes effort in the name (`gemini-4-neon-high`). Recommended mixes = `default_models` in `backend/app/core/config.py`.
+- Frontend CSS: put custom classes in `@layer components` in `app/globals.css`; unlayered CSS beats Tailwind 4 utilities.
+- Keep overlays (drawers, backdrops, `aria-live` regions) outside the `.app` grid; extra grid children add rows that shrink the app height.
+- Return focus to a control inside an `inert` region in an effect after the overlay closes, not in the close handler.
+- React Compiler lint forbids setState directly in effects: read URL hash / `matchMedia` with `useSyncExternalStore`.
+- Verify UI changes with headless Playwright from the venv (light/dark at 390/1440/1920, no console errors, no horizontal scroll) before reporting done.
+
 ## Keep context current
 After each finished step, update context/STATE.md before starting the next one.
 When the user states a lasting rule, add it under Rules right away.
