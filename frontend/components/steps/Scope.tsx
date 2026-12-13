@@ -5,7 +5,7 @@ import type { CreateRunRequest, ModelPairing, Preset, ProviderCatalog, Run, RunU
 import { api } from "@/lib/api";
 import { PRESET_OPTIONS, PRESETS } from "@/lib/presets";
 import ModelPairingPicker from "@/components/ModelPairingPicker";
-import { BarNote, errorMessage, Icon, PageFrame, Segmented, Switch } from "@/components/ui";
+import { BarNote, errorMessage, Icon, PageFrame, prefs, Segmented, Switch } from "@/components/ui";
 
 // Mirrors backend/app/rag/schemas.py parse_pasted_spec: one requirement per non-empty section.
 const REQ_ID = /\b((?:REQ|PRD|US|SPEC|VAL|POL|BUG|FR|NFR)-[A-Z0-9]+(?:-[A-Z0-9]+)?)\b/i;
@@ -242,6 +242,13 @@ export default function Scope({
   const reqs = detectRequirements(d.pasted_spec);
   const hasCases = run.test_cases.length > 0;
   const showRagAction = (importedMeta?.charCount ?? d.pasted_spec.length) > 20_000;
+  // Settings defaults only seed new runs; offer a one-click resync when this run drifted.
+  const defaults = catalog ? prefs.defaultPairing(catalog.default_pairing) : null;
+  const settingsPairing =
+    defaults && (Object.keys(defaults) as (keyof ModelPairing)[]).some((k) => defaults[k] !== d.model_pairing[k]) ? defaults : null;
+  const applySettingsPairing = () => {
+    if (settingsPairing) change({ model_pairing: settingsPairing });
+  };
 
   const generate = async () => {
     if (await flush()) onGenerate();
@@ -532,6 +539,14 @@ export default function Scope({
         </div>
 
         <h2 className="h2">Models</h2>
+        {settingsPairing && !locked && (
+          <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+            <span className="hint">This run&apos;s models differ from your Settings defaults.</span>
+            <button type="button" className="ghost sm" onClick={applySettingsPairing}>
+              Use Settings defaults
+            </button>
+          </div>
+        )}
         <details>
           <summary className="flex min-h-9 cursor-pointer items-center font-medium text-acc">
             {catalog?.providers.find((p) => p.id === d.model_pairing.provider)?.label ?? d.model_pairing.provider}: change models for this run
