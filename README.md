@@ -19,11 +19,11 @@ A test run goes through five stages:
 
 | Stage | What happens |
 |---|---|
-| **1. Scope & specs** | Pick a target: the built-in [SauceDemo](https://www.saucedemo.com) demo shop, or any URL you supply. Paste your requirements as Markdown, and optionally pull extra context from a local search index of specs. |
+| **1. Scope & specs** | Pick a target: one of the built-in demo presets ([SauceDemo](https://www.saucedemo.com), [Practice Software Testing](https://practicesoftwaretesting.com), [UI Testing Playground](http://uitestingplayground.com)) or any URL you supply. Paste requirements as Markdown, upload a PRD PDF, import from Jira, or pull extra context from a local Qdrant hybrid search index. |
 | **2. Test generation** | A small team of AI agents (built with LangGraph) writes test cases. A spec analyst reads the requirements, three writers work in parallel (happy path, edge and boundary cases, negative and auth cases), and a QA reviewer checks their work. The reviewer can send one writer back for at most one revision. You watch this live in a visualizer. |
-| **3. Human review** | You approve, skip, edit, add or delete test cases before anything runs. |
+| **3. Human review** | Approve, skip, edit, duplicate, reorder, regenerate individual cases with AI, or add test cases before anything runs. |
 | **4. Browser execution** | Approved tests run in headless Chromium, one to three at a time. A browser agent written from scratch on Playwright works in an *Observe → Decide → Act → Verify* loop and saves a screenshot of each step, with the element it acted on boxed in red. |
-| **5. Sign-off report** | QA-Copilot computes the verdict (`GO`, `CONDITIONAL_GO` or `NO_GO`), a Requirement Traceability Matrix and a defect log directly from the execution results. An LLM then writes a short executive summary from those facts only. You can copy or download the report as Markdown. |
+| **5. Sign-off report** | QA-Copilot computes the verdict (`GO`, `CONDITIONAL_GO` or `NO_GO`), a Requirement Traceability Matrix and a defect log directly from the execution results. An LLM then writes a short executive summary from those facts only. Export as Markdown, 4-sheet Excel (`.xlsx`), `.csv`, Google Sheets, or Sign-Off & Evidence `.docx`/`.pdf`. |
 
 ### How the verdict is decided
 
@@ -143,14 +143,13 @@ backend/app/core/     settings, CLI LLM adapter, SQLite store
 backend/app/rag/      demo corpus generator, ingest, hybrid retriever
 backend/app/agents/   LangGraph test-generation graph and SSE streaming
 backend/app/browser/  DOM distiller, guardrails, browser agent, parallel runner
-backend/app/signoff/  sign-off report generator
+backend/app/signoff/  deterministic verdict, RTM, Excel/Google Sheets, DOCX/PDF exports
 backend/app/main.py   FastAPI routes
+backend/scripts/      live multi-app benchmark & trajectory dataset export
 backend/tests/        offline pytest suite
 frontend/             Next.js workspace (strict TypeScript)
 data/corpus/          200 synthetic SauceDemo requirement documents
 ```
-
-Design decisions are logged in [`context/DECISIONS.md`](context/DECISIONS.md).
 
 ## Limitations
 
@@ -165,6 +164,8 @@ Design decisions are logged in [`context/DECISIONS.md`](context/DECISIONS.md).
 - **Single-user and local.** There is no authentication on the API; run it on your own machine only.
 - **Synthetic demo data.** The bundled requirement documents describe SauceDemo and were generated for this project.
 
-## License
+## Versioning & License
 
-[MIT](LICENSE). SauceDemo is a public demo site provided by Sauce Labs for practicing test automation; this project is not affiliated with Sauce Labs.
+See [CHANGELOG.md](CHANGELOG.md) for release notes (`v0.1.0`).
+
+Licensed under [MIT](LICENSE). SauceDemo is a public demo site provided by Sauce Labs for practicing test automation; this project is not affiliated with Sauce Labs.

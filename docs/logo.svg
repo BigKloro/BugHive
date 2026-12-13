@@ -1,17 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="QA-Copilot logo">
-  <defs>
-    <linearGradient id="qa-bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#4F46E5"/>
-      <stop offset="1" stop-color="#0891B2"/>
-    </linearGradient>
-  </defs>
-  <rect width="128" height="128" rx="28" fill="url(#qa-bg)"/>
-  <!-- Shield: quality and safety -->
-  <path d="M60 24 L90 35 V61 C90 82 77 96 60 104 C43 96 30 82 30 61 V35 Z"
-        fill="#FFFFFF" fill-opacity="0.14" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/>
-  <!-- Check: test passed -->
-  <path d="M45 63 L56 74 L76 52" fill="none" stroke="#FFFFFF" stroke-width="8"
-        stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Spark: AI copilot -->
-  <path d="M103 14 L106.5 23.5 L116 27 L106.5 30.5 L103 40 L99.5 30.5 L90 27 L99.5 23.5 Z" fill="#FDE68A"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="QA-Copilot bee logo">
+  <rect width="128" height="128" rx="28" fill="#262523"/>
+  <rect x="2" y="2" width="124" height="124" rx="26" fill="none" stroke="#393834" stroke-width="2"/>
+  <g transform="translate(16, 34) scale(6)" shape-rendering="crispEdges">
+    <!-- Wings -->
+    <g fill="#d6d0c4">
+      <rect x="6" y="0" width="3" height="1"/>
+      <rect x="10" y="0" width="3" height="1"/>
+      <rect x="5" y="1" width="9" height="1"/>
+    </g>
+    <!-- Body -->
+    <rect x="4" y="3" width="11" height="5" fill="#e3a83e"/>
+    <!-- Stinger & stripes -->
+    <g fill="#1f1e1c">
+      <rect x="1" y="4" width="3" height="3"/>
+      <rect x="7" y="3" width="2" height="5"/>
+      <rect x="11" y="3" width="2" height="5"/>
+    </g>
+  </g>
 </svg>
