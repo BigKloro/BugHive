@@ -35,6 +35,13 @@ def test_claude_args_include_schema_and_lock_down_tools(fake_which: None) -> Non
     assert "--no-session-persistence" in args
     assert json.loads(args[args.index("--json-schema") + 1]) == schema
     assert "--json-schema" not in cli_llm._build_claude_args("opus", None)
+    assert "--effort" not in args
+
+
+def test_claude_model_effort_suffix_becomes_effort_flag(fake_which: None) -> None:
+    args = cli_llm._build_claude_args("sonnet:xhigh", None)
+    assert args[args.index("--model") + 1] == "sonnet"
+    assert args[args.index("--effort") + 1] == "xhigh"
 
 
 def test_agy_args_put_prompt_last(fake_which: None) -> None:
