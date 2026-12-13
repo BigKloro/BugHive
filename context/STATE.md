@@ -10,6 +10,7 @@
 - Old pre-rewrite Docker containers (`qa-copilot-frontend`, `-backend`, `-qdrant`) were stopped (not removed). Remove with `docker rm` if no longer wanted.
 - Smoke run `sit_f3cb90cdcf` remains in `storage/` + `artifacts/` (gitignored).
 - Known limitation: `agy` gets the prompt via argv -> ~32K Windows command-line cap.
+- Swarm visualizer is now an animated beehive (`frontend/components/Hive.tsx`, replay timeline over `SwarmView.timeline`); lint + build pass, checked headless on smoke run with 0 console errors.
 - Optional future work: cancel button for long generate/execute streams (skipped as YAGNI).
 
 ## Agreed Product & Architecture Plan

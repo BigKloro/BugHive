@@ -12,3 +12,27 @@
   .th { @apply py-2 pr-4 text-left text-xs font-medium uppercase tracking-wide text-zinc-500; }
   .td { @apply border-t border-zinc-800 py-2 pr-4 align-top; }
 }
+
+/* Swarm hive */
+.hive-btn { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: #e4e4e7; }
+.hive-btn:hover:not(:disabled) { background: #27272a; }
+.hive-btn:disabled { opacity: .35; cursor: not-allowed; }
+.hive-svg { display: block; width: 100%; min-width: 600px; max-width: 920px; height: auto; margin: 0 auto; }
+.hive-hex { fill: #1c1c20; stroke: #34343a; stroke-width: 2; transition: fill .4s, stroke .4s; }
+.hive-hex-working { stroke: #f2b84b; }
+.hive-hex-done { stroke: #6fbf73; fill: #1b241c; }
+.hive-hex-failed { stroke: #e5534b; fill: #2a1b1b; }
+.hive-hex-queen { fill: #211d16; stroke: #4a3f2b; }
+.hive-label { fill: #ececf0; font-weight: 700; font-size: 15px; text-anchor: middle; }
+.hive-count { fill: #9a9aa4; font-size: 12px; text-anchor: middle; }
+.bee-name { fill: #c9c9d1; font-size: 11px; text-anchor: middle; }
+.bee-ring { fill: none; stroke: #6fbf73; stroke-width: 2; opacity: 0; transform-box: fill-box; transform-origin: center; }
+.bee-wing { transform-box: fill-box; transform-origin: 50% 100%; }
+.bee-working .bee-wing { animation: bee-flap .11s linear infinite alternate; }
+.bee-working .bee-body { animation: bee-bob .55s ease-in-out infinite alternate; }
+.hive-arc { fill: none; stroke: #e9b872; stroke-width: 2; stroke-linecap: round; }
+@keyframes bee-flap { to { transform: scaleY(.35); } }
+@keyframes bee-bob { to { transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .bee-working .bee-wing, .bee-working .bee-body { animation: none; }
+}

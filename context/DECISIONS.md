@@ -33,3 +33,8 @@ Append-only log. Read before changing any established design choice.
 - **Decision:** Any requirement whose RTM status is `NOT_RUN` is listed as a coverage gap and caps the verdict at `CONDITIONAL_GO`; `GO` requires every requirement covered by an executed, passing test.
 - **Reason:** Real smoke run (2026-12-13) returned `GO` while one requirement had no executed test — you can't sign off untested scope. User chose the stricter rule.
 - **Rejected Options:** Per-approved-test-case gaps only (original Step 6.1 reading).
+
+### 2026-12-13 — Swarm Visualizer as an Animated Beehive
+- **Decision:** Replace the agent roster cards with `frontend/components/Hive.tsx`: pixel-art SVG bees per agent sit in Waiting / Working / Done / Failed hex hives around a crowned queen (the SIT run). Bees fly between hives on status change, working bees buzz, message lines follow both bees and fade, done pulses green, failed shakes. A replay timeline (first/prev/play/next/scrub/Live) replays `SwarmView.timeline` (agent_status + message events); a message card shows the latest message. Activity board and filmstrip are unchanged.
+- **Reason:** User request after reviewing an animated mockup. Pure frontend: no extra LLM calls; the line-drawing frame loop runs only while a line is visible.
+- **Rejected Options:** Stage-based hives; image sprites or new animation libraries (inline SVG + CSS + Web Animations API cover it).

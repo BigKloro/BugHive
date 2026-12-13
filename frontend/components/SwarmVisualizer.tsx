@@ -2,32 +2,9 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ModelPairing } from "@/types/api";
-import { rosterCards, type AgentCard, type SwarmView } from "@/lib/swarm";
-import { AgentStatusPill, OutcomeBadge, Screenshot } from "@/components/ui";
-
-function useTicker(active: boolean): number {
-  const [now, setNow] = useState(0);
-  useEffect(() => {
-    if (!active) return;
-    const tick = () => setNow(Date.now());
-    const first = setTimeout(tick, 0);
-    const timer = setInterval(tick, 1000);
-    return () => {
-      clearTimeout(first);
-      clearInterval(timer);
-    };
-  }, [active]);
-  return now;
-}
-
-function elapsed(card: AgentCard, now: number): string {
-  if (!card.startedAt) return "";
-  const start = Date.parse(card.startedAt);
-  const end = card.endedAt ? Date.parse(card.endedAt) : now;
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return "";
-  const s = Math.round((end - start) / 1000);
-  return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
-}
+import { rosterCards, type SwarmView } from "@/lib/swarm";
+import { OutcomeBadge, Screenshot } from "@/components/ui";
+import Hive from "@/components/Hive";
 
 const KIND_STYLE: Record<string, string> = {
   handoff: "text-sky-300",
@@ -35,39 +12,6 @@ const KIND_STYLE: Record<string, string> = {
   review: "text-violet-300",
   warning: "text-amber-300",
 };
-
-function AgentRoster({ cards, now }: { cards: AgentCard[]; now: number }) {
-  return (
-    <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-      {cards.map((c) => {
-        const live = c.status === "working" || c.status === "revising";
-        return (
-          <div
-            key={c.agent}
-            className={`rounded-md border p-3 text-xs ${live ? "border-sky-700 bg-sky-950/30" : "border-zinc-800 bg-zinc-950/60"}`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="truncate font-mono text-[13px] text-zinc-100">{c.agent}</span>
-              <AgentStatusPill status={c.status} />
-            </div>
-            <div className="mt-1 flex items-center justify-between gap-2 text-zinc-500">
-              <span>{c.role}</span>
-              <span className="tabular-nums">{elapsed(c, now)}</span>
-            </div>
-            <div className="mt-1 truncate font-mono text-[11px] text-zinc-500" title={c.model}>
-              {c.model}
-            </div>
-            {c.detail && (
-              <div className="mt-2 line-clamp-2 text-zinc-300" title={c.detail}>
-                {c.detail}
-              </div>
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
 
 function ActivityBoard({ view }: { view: SwarmView }) {
   const boxRef = useRef<HTMLDivElement>(null);
@@ -193,10 +137,9 @@ function Filmstrip({ view }: { view: SwarmView }) {
   );
 }
 
-export default function SwarmVisualizer({ view, pairing }: { view: SwarmView; pairing: ModelPairing }) {
+export default function SwarmVisualizer({ view, pairing, runTitle }: { view: SwarmView; pairing: ModelPairing; runTitle?: string }) {
   const cards = useMemo(() => rosterCards(view, pairing), [view, pairing]);
   const anyLive = cards.some((c) => c.status === "working" || c.status === "revising");
-  const now = useTicker(anyLive);
 
   return (
     <section className="card space-y-4">
@@ -204,7 +147,7 @@ export default function SwarmVisualizer({ view, pairing }: { view: SwarmView; pa
         <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-300">Swarm Visualizer</h2>
         {anyLive && <span className="animate-pulse text-xs text-sky-300">live</span>}
       </div>
-      <AgentRoster cards={cards} now={now} />
+      <Hive roster={cards} timeline={view.timeline} runTitle={runTitle} />
       <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div>
           <div className="label">Shared activity board</div>
