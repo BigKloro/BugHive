@@ -18,11 +18,11 @@ ModelRole = Literal["worker", "reviewer", "browser", "signoff"]
 _CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # "model:effort" ids become `--model model --effort effort`; a bare id keeps the CLI default effort.
 CLAUDE_CODE_MODELS: tuple[dict[str, str], ...] = (
-    {"id": "sonnet", "label": "Claude Sonnet (Default effort)"},
-    *({"id": f"sonnet:{e}", "label": f"Claude Sonnet ({e.capitalize()})"} for e in _CLAUDE_EFFORTS),
-    {"id": "opus", "label": "Claude Opus (Default effort)"},
-    *({"id": f"opus:{e}", "label": f"Claude Opus ({e.capitalize()})"} for e in _CLAUDE_EFFORTS),
-    {"id": "haiku", "label": "Claude Haiku (Fast)"},
+    {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5 (Default effort)"},
+    *({"id": f"claude-sonnet-5-5:{e}", "label": f"Claude Sonnet 5.5 ({e.capitalize()})"} for e in _CLAUDE_EFFORTS),
+    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5 (Default effort)"},
+    *({"id": f"claude-opus-5-5:{e}", "label": f"Claude Opus 5.5 ({e.capitalize()})"} for e in _CLAUDE_EFFORTS),
+    {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5 (Fast)"},
 )
 
 # ponytail: copied from `agy models`; re-sync by hand when Antigravity adds models.
@@ -54,10 +54,10 @@ class ModelPairingConfig(BaseModel):
     """Per-run configurable CLI provider and model pairing across QA roles."""
 
     provider: CLIProvider = "claude_code"
-    worker_model: str = "sonnet"
-    reviewer_model: str = "opus"
-    browser_model: str = "sonnet"
-    signoff_model: str = "sonnet"
+    worker_model: str = "claude-sonnet-5-5:medium"
+    reviewer_model: str = "claude-opus-5-5:high"
+    browser_model: str = "claude-sonnet-5-5:medium"
+    signoff_model: str = "claude-sonnet-5-5:low"
 
     def model_for_role(self, role: ModelRole) -> str:
         if role == "worker":
@@ -79,10 +79,10 @@ class Settings(BaseSettings):
     )
 
     llm_provider: CLIProvider = "claude_code"
-    worker_model: str = "sonnet"
-    reviewer_model: str = "opus"
-    browser_model: str = "sonnet"
-    signoff_model: str = "sonnet"
+    worker_model: str = "claude-sonnet-5-5:medium"
+    reviewer_model: str = "claude-opus-5-5:high"
+    browser_model: str = "claude-sonnet-5-5:medium"
+    signoff_model: str = "claude-sonnet-5-5:low"
 
     qdrant_local_path: str = "storage/qdrant_local"
     qdrant_collection: str = "qa_copilot_specs"
@@ -155,10 +155,10 @@ def get_provider_catalog(settings: Settings | None = None) -> dict[str, object]:
                 "label": "Claude Code CLI (claude -p)",
                 "available": is_provider_available("claude_code"),
                 "default_models": {
-                    "worker_model": "sonnet",
-                    "reviewer_model": "opus",
-                    "browser_model": "sonnet",
-                    "signoff_model": "sonnet",
+                    "worker_model": "claude-sonnet-5-5:medium",
+                    "reviewer_model": "claude-opus-5-5:high",
+                    "browser_model": "claude-sonnet-5-5:medium",
+                    "signoff_model": "claude-sonnet-5-5:low",
                 },
                 "models": list(CLAUDE_CODE_MODELS),
             },
@@ -167,9 +167,9 @@ def get_provider_catalog(settings: Settings | None = None) -> dict[str, object]:
                 "label": "Antigravity CLI (agy -p)",
                 "available": is_provider_available("agy"),
                 "default_models": {
-                    "worker_model": "gemini-4-carbon-medium",
+                    "worker_model": "gemini-4-neon-high",
                     "reviewer_model": "gemini-4-neon-high",
-                    "browser_model": "gemini-4-carbon-low",
+                    "browser_model": "gemini-4-hydrogen-medium",
                     "signoff_model": "gemini-4-neon-medium",
                 },
                 "models": list(AGY_FALLBACK_MODELS),
