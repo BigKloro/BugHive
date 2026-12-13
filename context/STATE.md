@@ -58,3 +58,16 @@
 
 ## Steps 6-8
 Done — see Final Status above.
+
+---
+
+## Frontend redesign (2026-12-13)
+- Rebuilt `frontend/` to the approved mockup: sidebar (runs + numbered steps 1-5 with lock reasons + Settings + health hints), one page per step (`components/steps/`: NewRun, Scope, Generate, Review, Execute, Signoff, Settings), Hive as slide-over dialog (`HiveDrawer.tsx`), hash routing (`#/new`, `#/settings`, `#/run/<id>/<step>[/<testCaseId>]`).
+- Theme tokens in `app/globals.css` (warm ivory/charcoal, amber accent, terracotta warn), Geist via `next/font`, theme + default models in localStorage.
+- Removed: RunSidebar, NewRunForm, TestCaseEditor, SignOffReportView, KnowledgeBasePanel, SwarmVisualizer.
+- Checks: lint clean, build passes; headless check light/dark at 390/1440/1920 (no console errors, no h-scroll, bars aligned, Esc + focus return for Hive and mobile sidebar). Real SauceDemo run through the UI passed: stop/regenerate, edit + delete/undo autosave, 2 tests x2 runners (1 pass, 1 blocked), CONDITIONAL_GO sign-off, Copy Markdown, View evidence link.
+- Fixed during checks: focus return after overlays close, Generate step locking after Stop, overlay wrappers adding a grid row that shrank the app height.
+- Added provider-wide Effort control in the model picker (Claude Code: Default/Low/Medium/High/XHigh/Max; agy: Recommended/Low/Medium/High/XHigh), browser-tested on Settings.
+- agy recommended models (backend default_models): writers Neon high, reviewer Neon high, browser Hydrogen medium, sign-off Neon medium.
+- Claude models pinned to explicit 5.5 ids (claude-sonnet-5-5, claude-opus-5-5, claude-haiku-5-5; effort as `id:level`). Recommended (also backend + .env.example defaults): writers Sonnet 5.5 medium, reviewer Opus 5.5 high, browser Sonnet 5.5 medium, sign-off Sonnet 5.5 low. Effort control offers Recommended for both providers (no bare Default).
+- Open: commit (not yet requested). Two test runs named "UI redesign smoke" were created by the smoke script.

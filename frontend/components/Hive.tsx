@@ -311,7 +311,7 @@ export default function Hive({ roster, timeline, runTitle }: { roster: AgentCard
         </button>
         <button
           type="button"
-          className={`hive-btn ${isPlaying ? "bg-zinc-800" : ""}`}
+          className={`hive-btn ${isPlaying ? "bg-hover" : ""}`}
           aria-label={isPlaying ? "Pause replay" : "Play replay"}
           disabled={n < 2}
           onClick={() => {
@@ -328,7 +328,7 @@ export default function Hive({ roster, timeline, runTitle }: { roster: AgentCard
         <input
           type="range"
           aria-label="Replay position"
-          className="mx-2 min-w-40 flex-1 accent-zinc-100"
+          className="mx-2 min-w-40 flex-1 accent-[var(--acc)]"
           min={0}
           max={Math.max(0, n - 1)}
           value={Math.max(0, idx)}
@@ -338,16 +338,16 @@ export default function Hive({ roster, timeline, runTitle }: { roster: AgentCard
         <button
           type="button"
           onClick={() => go(n - 1)}
-          className={`flex items-center gap-1.5 rounded px-2 py-1 text-xs ${cursor === null ? "text-zinc-200" : "text-zinc-500 hover:text-zinc-300"}`}
+          className={`flex items-center gap-1.5 rounded px-2 py-1 text-xs ${cursor === null ? "text-ink" : "text-faint hover:text-mute"}`}
         >
-          <span className={`h-1.5 w-1.5 rounded-full ${cursor === null ? "bg-emerald-400 shadow-[0_0_0_3px_rgba(52,211,153,.2)]" : "bg-zinc-600"}`} />
+          <span className={`h-1.5 w-1.5 rounded-full ${cursor === null ? "bg-ok shadow-[0_0_0_3px_rgba(52,211,153,.2)]" : "bg-faint"}`} />
           Live
         </button>
       </div>
-      <p className="text-xs text-zinc-500">
+      <p className="text-xs text-faint">
         {current ? (
           <>
-            <span className="text-zinc-200">{idx + 1}</span> of {n} · #{idx + 1} at {clock(current.data.timestamp)} ({offset(current.data.timestamp, timeline[0].data.timestamp)})
+            <span className="text-ink">{idx + 1}</span> of {n} · #{idx + 1} at {clock(current.data.timestamp)} ({offset(current.data.timestamp, timeline[0].data.timestamp)})
           </>
         ) : (
           "No swarm events yet. Generate test cases to wake the hive."
@@ -413,24 +413,24 @@ export default function Hive({ roster, timeline, runTitle }: { roster: AgentCard
         </svg>
       </div>
 
-      <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-4 py-3">
+      <div className="rounded-lg border border-line bg-raise px-4 py-3">
         {lastMsg ? (
           <>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-faint">
               <svg width="30" height="20" viewBox="-17 -11 34 22" aria-hidden="true">
                 <BeeSprite color={beeColor(lastMsg.m.sender)} p={2} />
               </svg>
-              <span className="text-sm font-semibold text-zinc-100">{lastMsg.m.sender}</span>
+              <span className="text-sm font-semibold text-ink">{lastMsg.m.sender}</span>
               <span>→ @{lastMsg.m.recipient}</span>
-              <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-zinc-400">{lastMsg.m.kind}</span>
+              <span className="rounded bg-hover px-1.5 py-0.5 text-[12px] uppercase tracking-wide text-mute">{lastMsg.m.kind}</span>
               <span className="ml-auto whitespace-nowrap">
                 #{lastMsg.k + 1} · {clock(lastMsg.m.timestamp)}
               </span>
             </div>
-            <p className="mt-1.5 text-sm text-zinc-200">{lastMsg.m.text}</p>
+            <p className="mt-1.5 text-sm text-ink">{lastMsg.m.text}</p>
           </>
         ) : (
-          <p className="text-sm text-zinc-500">No messages yet.</p>
+          <p className="text-sm text-faint">No messages yet.</p>
         )}
       </div>
     </div>

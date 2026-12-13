@@ -38,3 +38,12 @@ Append-only log. Read before changing any established design choice.
 - **Decision:** Replace the agent roster cards with `frontend/components/Hive.tsx`: pixel-art SVG bees per agent sit in Waiting / Working / Done / Failed hex hives around a crowned queen (the SIT run). Bees fly between hives on status change, working bees buzz, message lines follow both bees and fade, done pulses green, failed shakes. A replay timeline (first/prev/play/next/scrub/Live) replays `SwarmView.timeline` (agent_status + message events); a message card shows the latest message. Activity board and filmstrip are unchanged.
 - **Reason:** User request after reviewing an animated mockup. Pure frontend: no extra LLM calls; the line-drawing frame loop runs only while a line is visible.
 - **Rejected Options:** Stage-based hives; image sprites or new animation libraries (inline SVG + CSS + Web Animations API cover it).
+
+## Frontend redesign: sidebar + step pages
+- **Choice:** One client page with hash routing; each workflow step is its own page reached from a sidebar; hairline rows instead of cards; text-style native selects; warm light/dark tokens with amber reserved for selection/primary and terracotta for warnings (always with an icon).
+- **Why:** Old single-scroll card layout gave no sense of place or order. Hash routing gives back button + deep links without router/Suspense plumbing. Native selects keep keyboard and screen-reader support.
+- **Details:** Scope and Review autosave (debounced PATCH / replace-all PUT); steps past an in-flight stream stay locked so stale cases can't be saved over new ones; theme and default model pairing live in localStorage (never credentials). Contrast checked: text >= 4.5:1, control borders >= 3:1; decorative hairlines intentionally softer.
+
+## Provider-wide effort control
+- **Choice:** An "Effort" segmented row in the model picker (Settings defaults and per-run Scope) rewrites all four role models to the same model at that level: Claude Code `claude-<model>-5-5:<level>`, agy `<model>-<level>`, plus "Recommended" = the provider's default per-role mix for both. Claude ids are pinned to 5.5 rather than the `sonnet`/`opus` aliases so a CLI update cannot silently change the model. Models without that level (Haiku, Orchestrator, Carbon xhigh) keep theirs; differing roles show as no selection.
+- **Why:** Effort is already encoded in model ids the backend understands, so no API or config change is needed; per-role dropdowns still override.
