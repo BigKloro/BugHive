@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/logo.svg" width="112" alt="QA-Copilot logo">
+  <img src="docs/logo.svg" width="112" alt="BugHive logo">
 </p>
 
-<h1 align="center">QA-Copilot</h1>
+<h1 align="center">BugHive</h1>
 
 <p align="center">
   <b>A local AI assistant for System Integration Testing (SIT).</b><br>
@@ -13,7 +13,7 @@
 
 ## What it does
 
-QA-Copilot runs on your own machine. It uses the `claude` (Claude Code) or `agy` (Antigravity) command-line tools you are already logged in to, so it needs no paid API keys and no Docker.
+BugHive runs on your own machine. It uses the `claude` (Claude Code) or `agy` (Antigravity) command-line tools you are already logged in to, so it needs no paid API keys and no Docker.
 
 A test run goes through five stages:
 
@@ -23,7 +23,7 @@ A test run goes through five stages:
 | **2. Test generation** | A small team of AI agents (built with LangGraph) writes test cases. A spec analyst reads the requirements, three writers work in parallel (happy path, edge and boundary cases, negative and auth cases), and a QA reviewer checks their work. The reviewer can send one writer back for at most one revision. You watch this live in a visualizer. |
 | **3. Human review** | Approve, skip, edit, duplicate, reorder, regenerate individual cases with AI, or add test cases before anything runs. |
 | **4. Browser execution** | Approved tests run in headless Chromium, one to three at a time. A browser agent written from scratch on Playwright works in an *Observe → Decide → Act → Verify* loop and saves a screenshot of each step, with the element it acted on boxed in red. |
-| **5. Sign-off report** | QA-Copilot computes the verdict (`GO`, `CONDITIONAL_GO` or `NO_GO`), a Requirement Traceability Matrix and a defect log directly from the execution results. An LLM then writes a short executive summary from those facts only. Export as Markdown, 4-sheet Excel (`.xlsx`), `.csv`, Google Sheets, or Sign-Off & Evidence `.docx`/`.pdf`. |
+| **5. Sign-off report** | BugHive computes the verdict (`GO`, `CONDITIONAL_GO` or `NO_GO`), a Requirement Traceability Matrix and a defect log directly from the execution results. An LLM then writes a short executive summary from those facts only. Export as Markdown, 4-sheet Excel (`.xlsx`), `.csv`, Google Sheets, or Sign-Off & Evidence `.docx`/`.pdf`. |
 
 ### How the verdict is decided
 

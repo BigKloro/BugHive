@@ -1,12 +1,12 @@
 # Changelog
 
-All notable changes to **QA-Copilot** are documented in this file.
+All notable changes to **BugHive** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.1.0] - 2026-12-13
 
-Initial public release of **QA-Copilot** — a local-first AI assistant for System Integration Testing (SIT) that turns requirements into test cases, executes them in headless Chromium, and produces deterministic, evidence-backed sign-off reports with zero paid API keys or Docker required.
+Initial public release of **BugHive** — a local-first AI assistant for System Integration Testing (SIT) that turns requirements into test cases, executes them in headless Chromium, and produces deterministic, evidence-backed sign-off reports with zero paid API keys or Docker required.
 
 ### Added
 - **Local CLI LLM Adapter:** Unified adapter for `claude` (Claude Code) and `agy` (Antigravity CLI) with configurable per-role model & effort pairing (`worker`, `reviewer`, `browser`, `signoff`).

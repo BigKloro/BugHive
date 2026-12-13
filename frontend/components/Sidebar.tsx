@@ -37,8 +37,8 @@ function runLabel(r: RunSummary, live?: "generate" | "execute"): [string, boolea
 }
 
 const HEALTH_HINT = {
-  claude_code: ["claude", "Claude Code is installed.", "claude was not found on PATH. Install Claude Code, run claude once to log in, then restart QA-Copilot."],
-  agy: ["agy", "Antigravity CLI is installed.", "agy was not found on PATH. Install the Antigravity CLI, run agy login, then restart QA-Copilot."],
+  claude_code: ["claude", "Claude Code is installed.", "claude was not found on PATH. Install Claude Code, run claude once to log in, then restart BugHive."],
+  agy: ["agy", "Antigravity CLI is installed.", "agy was not found on PATH. Install the Antigravity CLI, run agy login, then restart BugHive."],
 } as const;
 
 export default function Sidebar({ runs, runId, runTitle, step, steps, liveRuns, page, health, offline, open, inert, onLocked }: Props) {
@@ -60,7 +60,7 @@ export default function Sidebar({ runs, runId, runTitle, step, steps, liveRuns, 
             ok: health.qdrant_points !== null,
             text:
               health.qdrant_points === null
-                ? "Local search index is locked or missing. Close other QA-Copilot backends, then index specs in Settings."
+                ? "Local search index is locked or missing. Close other BugHive backends, then index specs in Settings."
                 : `Local search index ready · ${health.qdrant_points} chunks.`,
           },
         ]
@@ -83,7 +83,7 @@ export default function Sidebar({ runs, runId, runTitle, step, steps, liveRuns, 
             <rect x="11" y="3" width="2" height="5" />
           </g>
         </svg>
-        QA-Copilot
+        BugHive
       </div>
       <a
         href="#/new"

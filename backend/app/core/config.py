@@ -1,4 +1,4 @@
-"""Local-first application configuration for QA-Copilot (zero Docker, zero API keys)."""
+"""Local-first application configuration for BugHive (zero Docker, zero API keys)."""
 
 from __future__ import annotations
 
