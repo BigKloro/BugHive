@@ -1,4 +1,4 @@
-"""Live 3-app accuracy benchmark for QA-Copilot's PlaywrightBrowserAgent.
+"""Live 3-app accuracy benchmark for BugHive's PlaywrightBrowserAgent.
 
 Runs real browser executions through the local CLI LLM (`claude_code` or `agy`)
 against ground-truth scenarios across:
@@ -169,11 +169,11 @@ def build_benchmark_cases() -> list[BenchmarkCase]:
             persona="default_user",
             start_path="/textinput",
             navigation_goal=(
-                "On the Text Input page, type 'QA Copilot' into the text input field "
+                "On the Text Input page, type 'BugHive' into the text input field "
                 "and click the blue updating button below it."
             ),
             expected_observable_assertion=(
-                "The button text updates to 'QA Copilot'."
+                "The button text updates to 'BugHive'."
             ),
         ),
         BenchmarkCase(
@@ -542,7 +542,7 @@ async def run_benchmark(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Live 3-app accuracy benchmark for QA-Copilot.")
+    parser = argparse.ArgumentParser(description="Live 3-app accuracy benchmark for BugHive.")
     parser.add_argument("--provider", choices=["claude_code", "agy"], default="claude_code")
     parser.add_argument("--model", default="claude-sonnet-5-5:medium")
     parser.add_argument("--concurrency", type=int, default=2)

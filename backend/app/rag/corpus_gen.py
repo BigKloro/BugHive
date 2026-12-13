@@ -1,6 +1,6 @@
 """Deterministic generator for 200 synthetic SwagLabs QA documents and 100 eval questions.
 
-Zero proprietary or external internship data is used; all artifacts model public
+No proprietary data is used; all artifacts model public
 SwagLabs (saucedemo.com) ecommerce QA workflows with stratified lexical traps,
 semantic paraphrases, and deprecated-vs-active version distractors.
 """

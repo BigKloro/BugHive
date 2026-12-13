@@ -243,7 +243,7 @@ def upload_xlsx_as_google_sheet(
     if folder_id:
         metadata["parents"] = [folder_id]
 
-    boundary = f"qa_copilot_{uuid.uuid4().hex}"
+    boundary = f"bughive_{uuid.uuid4().hex}"
     body = _build_multipart_related(metadata=metadata, xlsx_bytes=xlsx_bytes, boundary=boundary)
 
     req = urllib.request.Request(
