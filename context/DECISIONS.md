@@ -1,0 +1,35 @@
+# Architectural & Product Decisions
+
+Append-only log. Read before changing any established design choice.
+
+---
+
+### 2026-12-13 — Clean Rewrite: Local-First End-to-End SIT Copilot (No API Keys, No Docker)
+- **Decision:** Replace the legacy 3-disconnected-demos + offline-mock-eval repository with a single cohesive local-first SIT Copilot (`Scope & Specs -> Slim LangGraph Swarm -> Human Review -> Parallel Playwright Execution -> Evidence-Backed SIT Sign-Off Summary`).
+- **Reason:** Eliminates ~65% bloated/self-referential scaffolding (850-line hardcoded SauceDemo policy, fake offline mock LLMs, regex-vs-regex chaos theater, Dockerfiles) so every file is readable, real, and genuinely connected end-to-end.
+- **Rejected Options:** Patching the old 4-page dashboard; keeping paid API providers or Docker Compose when local `claude_code` and `agy` CLIs cannot run inside Docker.
+
+### 2026-12-13 — Dual Local CLI Provider (`claude_code` + `agy`) with Configurable Role Pairing
+- **Decision:** Implement `backend/app/core/cli_llm.py` wrapping both `claude -p` (`claude_code`) and `agy -p` (`agy`) behind a single LangChain-compatible `LocalCLIChat` adapter supporting structured JSON output (`--json-schema`), with per-run configurable provider and role models (`worker_model`, `reviewer_model`, `browser_model`, `signoff_model`).
+- **Reason:** Both `claude.exe` and `agy.exe` are installed and authenticated via local subscriptions, support `--output-format json --json-schema`, and require zero paid API keys. Stripping API-key env vars for `claude_code` and writing schema files to temp files for `agy` keeps calls clean and safe on Windows.
+- **Rejected Options:** Paid Gemini/OpenAI API keys; Ollama-only local models (weaker browser reasoning).
+
+### 2026-12-13 — Generalized Any-URL Browser Agent + Parallel Execution + Dynamic Host Allowlist
+- **Decision:** Delete `_decide_with_dom_policy` completely; run all browser tests through the LLM `Observe -> Decide -> Act -> Verify` loop with a generalized `dom_distiller.py` (works on any web app plus SauceDemo cards), dynamic per-run host allowlist derived from the target URL origin, fixed Luhn credit-card guardrails, and configurable `asyncio.Semaphore` parallel runners (`1..3`).
+- **Reason:** Allows testing any user-supplied URL alongside the SauceDemo preset without maintaining site-specific scripts, while enforcing strict origin containment, step caps, loop detection, and runtime-only credential masking.
+- **Rejected Options:** Hardcoding site-specific policies; allowing unrestricted cross-origin navigation.
+
+### 2026-12-13 — Deterministic SIT Sign-Off Verdict Engine + Grounded LLM Narrative
+- **Decision:** Compute `GO` / `CONDITIONAL_GO` / `NO_GO`, pass/fail/blocked counts, Requirement Traceability Matrix (RTM), and Defect Reports (with Playwright repro steps & screenshot paths) deterministically in Python from SQLite run results, then use a single CLI LLM call strictly for the executive summary and release risk commentary.
+- **Reason:** Guarantees the sign-off decision can never be hallucinated or contradict real test failures while still producing crisp, paste-ready QA sign-off prose.
+- **Rejected Options:** Letting the LLM decide `GO`/`NO_GO` freely from raw logs.
+
+### 2026-12-13 — Sign-Off: All-Blocked Runs Are NO_GO; Dead Browser Settings Removed
+- **Decision:** A run where every executed approved test is `agent_blocked` yields `NO_GO` (no real pass/fail evidence). `/execute` only runs approved test cases. Removed unused `BROWSER_HEADLESS`, `BROWSER_MAX_STEPS`, `BROWSER_DEFAULT_CONCURRENCY` settings (step cap stays fixed at `MAX_STEP_CAP=15`; concurrency/headless come per request).
+- **Reason:** Prevents a GO-ish verdict with zero verified results, and prevents unapproved-case defects from silently bypassing the verdict; deletes config nothing reads.
+- **Rejected Options:** Literal reading (all-blocked → `CONDITIONAL_GO`); wiring the dead settings into `/execute`.
+
+### 2026-12-13 — Uncovered Requirements Cap Verdict at CONDITIONAL_GO
+- **Decision:** Any requirement whose RTM status is `NOT_RUN` is listed as a coverage gap and caps the verdict at `CONDITIONAL_GO`; `GO` requires every requirement covered by an executed, passing test.
+- **Reason:** Real smoke run (2026-12-13) returned `GO` while one requirement had no executed test — you can't sign off untested scope. User chose the stricter rule.
+- **Rejected Options:** Per-approved-test-case gaps only (original Step 6.1 reading).

@@ -1,0 +1,368 @@
+// Typed mirror of the FastAPI backend contract (backend/app/main.py + core/db.py + signoff/generator.py).
+
+export type ProviderId = "claude_code" | "agy";
+
+export interface ModelPairing {
+  provider: ProviderId;
+  worker_model: string;
+  reviewer_model: string;
+  browser_model: string;
+  signoff_model: string;
+}
+
+export type RoleModelKey = Exclude<keyof ModelPairing, "provider">;
+
+export interface ModelOption {
+  id: string;
+  label: string;
+}
+
+export interface ProviderInfo {
+  id: ProviderId;
+  label: string;
+  available: boolean;
+  default_models: Record<RoleModelKey, string>;
+  models: ModelOption[];
+}
+
+export interface ProviderCatalog {
+  default_pairing: ModelPairing;
+  providers: ProviderInfo[];
+}
+
+export interface HealthResponse {
+  status: string;
+  providers: Record<ProviderId, boolean>;
+  /** null = local Qdrant store unavailable */
+  qdrant_points: number | null;
+  default_pairing: ModelPairing;
+}
+
+// ---- Runs ----
+
+export type Preset = "saucedemo" | "custom";
+export type RunStatus = "draft" | "generating" | "planned" | "executing" | "completed" | "signed_off";
+export type Severity = "critical" | "high" | "medium" | "low";
+/** "happy_path" | "edge_boundary" | "negative_auth" from the swarm, "manual" for human-added cases. */
+export type Dimension = string;
+export type Verdict = "GO" | "CONDITIONAL_GO" | "NO_GO";
+
+export interface RunSummary {
+  id: string;
+  title: string;
+  target_url: string;
+  preset: Preset;
+  status: RunStatus;
+  model_pairing: ModelPairing;
+  verdict: Verdict | null;
+  test_case_count: number;
+  passed_count: number;
+  failed_count: number;
+  blocked_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Requirement {
+  req_id: string;
+  title: string;
+  source: "pasted" | "rag";
+  version: string;
+  excerpt: string;
+  score: number | null;
+}
+
+export interface TestCase {
+  id: string;
+  test_id: string;
+  dimension: Dimension;
+  title: string;
+  severity: Severity;
+  persona: string;
+  preconditions: string;
+  navigation_goal: string;
+  expected_observable_assertion: string;
+  source_req_ids: string[];
+  approved: boolean;
+  review_note: string;
+}
+
+/** Test case as sent to PUT /test-cases (omit id/test_id for new manual rows). */
+export type TestCaseInput = Omit<TestCase, "id" | "test_id"> & { id?: string; test_id?: string };
+
+export type ActionType = "navigate" | "click" | "fill" | "select" | "scroll" | "go_back" | "finish";
+export type BrowserOutcome = "in_progress" | "test_passed" | "bug_detected" | "agent_blocked";
+export type FinalOutcome = Exclude<BrowserOutcome, "in_progress">;
+
+export interface StepRecord {
+  step: number;
+  url: string;
+  action: ActionType;
+  target: string | null;
+  thought: string;
+  outcome: BrowserOutcome;
+  screenshot_path: string | null;
+  duration_ms: number;
+  warning: string | null;
+}
+
+export interface Execution {
+  id: string;
+  test_case_id: string;
+  test_id: string;
+  worker_name: string;
+  outcome: FinalOutcome;
+  failure_reason: string | null;
+  steps_taken: number;
+  max_steps: number;
+  duration_ms: number;
+  evidence_summary: string;
+  console_errors: string[];
+  trajectory: StepRecord[];
+  final_screenshot_path: string | null;
+  started_at: string;
+  completed_at: string | null;
+}
+
+export interface SignOffCounts {
+  total_cases: number;
+  approved_cases: number;
+  executed: number;
+  passed: number;
+  failed: number;
+  blocked: number;
+  skipped: number;
+  pass_rate: number;
+}
+
+export type RtmStatus = "PASSED" | "FAILED" | "BLOCKED" | "NOT_RUN";
+
+export interface RtmRow {
+  req_id: string;
+  title: string;
+  test_ids: string[];
+  status: RtmStatus;
+}
+
+export interface Defect {
+  test_id: string;
+  title: string;
+  severity: Severity;
+  persona: string;
+  evidence_summary: string;
+  repro_steps: string[];
+  console_errors: string[];
+  screenshot_path: string | null;
+}
+
+export interface CoverageGap {
+  test_id: string;
+  title: string;
+  severity: Severity;
+  reason: string;
+}
+
+export interface SignOffReport {
+  verdict: Verdict;
+  verdict_reason: string;
+  counts: SignOffCounts;
+  rtm: RtmRow[];
+  defects: Defect[];
+  coverage_gaps: CoverageGap[];
+  executive_summary: string[];
+  release_recommendation_note: string;
+  llm_used: boolean;
+  generated_at: string;
+  markdown_report: string;
+}
+
+export interface Run {
+  id: string;
+  title: string;
+  target_url: string;
+  preset: Preset;
+  extra_allowed_hosts: string[];
+  pasted_spec: string;
+  use_rag: boolean;
+  feature_query: string;
+  persona: string;
+  model_pairing: ModelPairing;
+  status: RunStatus;
+  requirements: Requirement[];
+  swarm_events: StreamEvent[];
+  signoff: SignOffReport | null;
+  test_cases: TestCase[];
+  executions: Execution[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateRunRequest {
+  title: string;
+  preset: Preset;
+  target_url?: string;
+  extra_allowed_hosts: string[];
+  pasted_spec: string;
+  use_rag: boolean;
+  feature_query: string;
+  persona: string;
+  model_pairing: ModelPairing;
+}
+
+export interface ExecuteRequest {
+  test_case_ids?: string[];
+  concurrency: 1 | 2 | 3;
+  headless: boolean;
+  login_username?: string;
+  login_password?: string;
+}
+
+// ---- Knowledge base ----
+
+export type RetrievalMode = "dense_only" | "hybrid_rrf" | "hybrid_rerank";
+
+export interface IngestDemoResponse {
+  docs_indexed: number;
+  chunks_indexed: number;
+  collection: string;
+  elapsed_ms: number;
+  corpus_generated: boolean;
+}
+
+export interface SpecUploadRequest {
+  doc_id: string;
+  title: string;
+  feature_area: string;
+  version: string;
+  content: string;
+}
+
+export interface SpecUploadResponse {
+  doc_id: string;
+  chunks_indexed: number;
+  collection: string;
+  elapsed_ms: number;
+}
+
+export interface SearchRequest {
+  query: string;
+  mode: RetrievalMode;
+  top_k: number;
+}
+
+export interface RetrievedChunk {
+  chunk_id: string;
+  doc_id: string;
+  title: string;
+  doc_type: string;
+  feature_area: string;
+  version: string;
+  status: string;
+  heading: string;
+  text: string;
+  score: number;
+  rrf_rank: number;
+  rerank_score: number | null;
+}
+
+export interface SearchResponse {
+  query: string;
+  mode: RetrievalMode;
+  chunks: RetrievedChunk[];
+  latency_ms: Record<string, number>;
+}
+
+// ---- SSE events ----
+
+export type AgentStatus = "waiting" | "working" | "revising" | "done" | "failed";
+
+export interface AgentStatusData {
+  agent: string;
+  role: string;
+  model: string;
+  status: AgentStatus;
+  detail: string;
+  timestamp: string;
+  latency_ms?: number;
+}
+
+export interface SwarmMessageData {
+  sender: string;
+  recipient: string;
+  kind: string;
+  text: string;
+  timestamp: string;
+}
+
+export interface SwarmCompletedData {
+  run_id: string;
+  requirements: Requirement[];
+  test_cases: TestCase[];
+  verdicts: Record<string, ReviewVerdict>;
+  timestamp: string;
+}
+
+export interface ReviewVerdict {
+  dimension: string;
+  passed: boolean;
+  feedback: string;
+  issues: string[];
+  attempt_evaluated: number;
+}
+
+export interface BrowserStartedData {
+  run_id: string;
+  test_case_id: string;
+  test_id: string;
+  worker_name: string;
+  persona: string;
+  start_url: string;
+  allowed_hosts: string[];
+  max_steps: number;
+}
+
+export interface BrowserStepData extends StepRecord {
+  run_id: string;
+  test_case_id: string;
+  test_id: string;
+  worker_name: string;
+}
+
+export interface BrowserCompletedData {
+  run_id: string;
+  test_case_id: string;
+  test_id: string;
+  worker_name: string;
+  persona: string;
+  outcome: FinalOutcome;
+  failure_reason: string | null;
+  steps_taken: number;
+  max_steps: number;
+  evidence_summary: string;
+  console_errors: string[];
+  trajectory: StepRecord[];
+  duration_ms: number;
+  final_screenshot_path: string | null;
+}
+
+export interface ErrorData {
+  detail: string;
+}
+
+export interface ExecutionCompletedData {
+  run_id: string;
+  status: RunStatus;
+  executed: number;
+}
+
+export type StreamEvent =
+  | { event: "swarm.agent_status"; data: AgentStatusData }
+  | { event: "swarm.message"; data: SwarmMessageData }
+  | { event: "swarm.completed"; data: SwarmCompletedData }
+  | { event: "browser.started"; data: BrowserStartedData }
+  | { event: "browser.step_completed"; data: BrowserStepData }
+  | { event: "browser.completed"; data: BrowserCompletedData }
+  | { event: "execution.completed"; data: ExecutionCompletedData }
+  | { event: "error"; data: ErrorData };
+
+export type StreamEventName = StreamEvent["event"];

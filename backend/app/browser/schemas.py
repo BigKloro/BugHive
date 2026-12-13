@@ -1,0 +1,158 @@
+"""Pydantic v2 contracts for the generalized Playwright Browser Agent."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from app.core.config import ModelPairingConfig
+
+ActionType = Literal["navigate", "click", "fill", "select", "scroll", "go_back", "finish"]
+BrowserOutcome = Literal["in_progress", "test_passed", "bug_detected", "agent_blocked"]
+FinalBrowserOutcome = Literal["test_passed", "bug_detected", "agent_blocked"]
+FailureReason = Literal[
+    "max_steps_exceeded",
+    "loop_detected",
+    "host_blocked",
+    "payment_blocked",
+    "selector_error",
+    "timeout",
+    "navigation_error",
+    "premature_verdict",
+    "llm_error",
+]
+
+
+class InteractiveElement(BaseModel):
+    """Distilled visible interactive element tagged with data-qa-agent-id."""
+
+    element_id: int = Field(..., ge=1)
+    tag: str
+    input_type: str | None = None
+    dom_id: str | None = None
+    data_test: str | None = None
+    name: str | None = None
+    placeholder: str | None = None
+    aria_label: str | None = None
+    text: str = ""
+    value: str = ""
+    options: list[dict[str, str]] = Field(default_factory=list)
+    card_context: str | None = None
+    bbox: dict[str, float] | None = None
+
+
+class PageSnapshot(BaseModel):
+    """Prompt-safe DOM observation captured at the start of each Observe step."""
+
+    url: str
+    url_path: str
+    title: str = ""
+    dom_hash: str
+    elements: list[InteractiveElement] = Field(default_factory=list)
+    headings: list[str] = Field(default_factory=list)
+    visible_banners: list[str] = Field(default_factory=list)
+    visible_text_excerpt: str = ""
+    cart_badge: str | None = None
+    inventory_summary: list[dict[str, str]] = Field(default_factory=list)
+    summary_totals: dict[str, str] = Field(default_factory=dict)
+    console_errors: list[str] = Field(default_factory=list)
+    untrusted_prompt_view: str = ""
+
+
+class BrowserDecision(BaseModel):
+    """Structured decision emitted by the browser LLM on every step."""
+
+    thought: str = Field(..., min_length=1)
+    action: ActionType
+    element_id: int | None = None
+    text_value: str | None = None
+    outcome: BrowserOutcome = "in_progress"
+    evidence_summary: str | None = None
+
+
+class StepRecord(BaseModel):
+    """One recorded step in a browser execution trajectory."""
+
+    step: int = Field(..., ge=1)
+    url: str
+    action: ActionType
+    target: str | None = None
+    thought: str
+    outcome: BrowserOutcome
+    screenshot_path: str | None = None
+    duration_ms: float = 0.0
+    warning: str | None = None
+
+
+class BrowserRunRequest(BaseModel):
+    """Execution input for running a single test case on any target URL."""
+
+    test_case_id: str = ""
+    test_id: str = "TC-01"
+    title: str = ""
+    persona: str = "default_user"
+    navigation_goal: str = Field(..., min_length=5)
+    expected_observable_assertion: str = Field(..., min_length=5)
+    preconditions: str = ""
+    start_url: str = Field(..., min_length=4)
+    extra_allowed_hosts: list[str] = Field(default_factory=list)
+    max_steps: int = Field(default=15, ge=1, le=15)
+    headless: bool = True
+    save_screenshots: bool = True
+    worker_name: str = "browser-runner-1"
+    model_pairing: ModelPairingConfig = Field(default_factory=ModelPairingConfig)
+    # Transient runtime-only credentials (never persisted to SQLite or sent to LLMs)
+    login_username: str | None = None
+    login_password: str | None = Field(default=None, repr=False, exclude=True)
+
+    @classmethod
+    def from_test_case(
+        cls,
+        tc: dict[str, Any],
+        *,
+        start_url: str,
+        extra_allowed_hosts: list[str] | None = None,
+        headless: bool = True,
+        max_steps: int = 15,
+        worker_name: str = "browser-runner-1",
+        model_pairing: ModelPairingConfig | None = None,
+        login_username: str | None = None,
+        login_password: str | None = None,
+    ) -> BrowserRunRequest:
+        return cls(
+            test_case_id=str(tc.get("id", "")),
+            test_id=str(tc.get("test_id", "TC-01")),
+            title=str(tc.get("title", "")),
+            persona=str(tc.get("persona", "default_user")),
+            preconditions=str(tc.get("preconditions", "")),
+            navigation_goal=str(tc["navigation_goal"]),
+            expected_observable_assertion=str(tc["expected_observable_assertion"]),
+            start_url=start_url,
+            extra_allowed_hosts=list(extra_allowed_hosts or []),
+            max_steps=min(max_steps, 15),
+            headless=headless,
+            worker_name=worker_name,
+            model_pairing=model_pairing or ModelPairingConfig(),
+            login_username=login_username,
+            login_password=login_password,
+        )
+
+
+class BrowserRunResult(BaseModel):
+    """Final structured execution outcome and evidence for one test case."""
+
+    run_id: str
+    test_case_id: str = ""
+    test_id: str
+    worker_name: str = "browser-runner-1"
+    persona: str
+    outcome: FinalBrowserOutcome
+    failure_reason: FailureReason | None = None
+    steps_taken: int = Field(..., ge=0)
+    max_steps: int = Field(..., ge=1, le=15)
+    evidence_summary: str
+    console_errors: list[str] = Field(default_factory=list)
+    trajectory: list[StepRecord] = Field(default_factory=list)
+    duration_ms: float = 0.0
+    final_screenshot_path: str | None = None
