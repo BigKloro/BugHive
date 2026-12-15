@@ -1,21 +1,83 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type {
   ApiCheckResult,
   ApiLogEntry,
+  AutomabilityTag,
   BrowserCompletedData,
+  CaseTriageItem,
   DbCheckResult,
   DbConnectionTestResult,
   DbProfilePublic,
   ExecuteRequest,
+  FlowAnalysisResult,
+  FlowEstimate,
   Run,
+  TestCase,
 } from "@/types/api";
 import type { SwarmView } from "@/lib/swarm";
 import { api } from "@/lib/api";
-import { BarNote, errorMessage, fmtElapsed, Icon, OutcomeBadge, PageFrame, Pill, Screenshot, Segmented, Switch } from "@/components/ui";
+import {
+  BarNote,
+  errorMessage,
+  fmtElapsed,
+  Icon,
+  OutcomeBadge,
+  PageFrame,
+  Pill,
+  Screenshot,
+  Segmented,
+  Switch,
+} from "@/components/ui";
 
 const MAX_STEPS = 15;
+
+type ScopeMode = "all" | "story" | "category" | "flow";
+type StatusFilter = "all" | "not_run" | "failed_blocked";
+type CategoryFacet = "category" | "dimension" | "severity" | "persona";
+type ExecutionOrder = "parallel" | "sequential";
+
+const SCOPE_OPTIONS: ReadonlyArray<readonly [ScopeMode, string]> = [
+  ["all", "All"],
+  ["story", "By Story"],
+  ["category", "By Category"],
+  ["flow", "AI Flow"],
+];
+
+const FACET_OPTIONS: ReadonlyArray<readonly [CategoryFacet, string]> = [
+  ["category", "Category / Type"],
+  ["dimension", "Dimension"],
+  ["severity", "Severity"],
+  ["persona", "Persona"],
+];
+
+const DIM_LABELS: Record<string, string> = {
+  happy_path: "Happy path",
+  edge_boundary: "Edge / boundary",
+  negative_auth: "Negative / auth",
+  manual: "Manual",
+  imported: "Imported",
+};
+
+const SEV_ORDER = ["critical", "high", "medium", "low"];
+
+const TRIAGE_META: Record<AutomabilityTag, { label: string; tone: "ok" | "acc" | "warn" | "bad" }> = {
+  ui_ready: { label: "UI Ready", tone: "ok" },
+  needs_db: { label: "Needs DB", tone: "acc" },
+  multi_role: { label: "Multi-Role", tone: "warn" },
+  manual_review: { label: "Manual Review", tone: "bad" },
+};
+
+interface TestGroup {
+  key: string;
+  label: string;
+  subtitle?: string;
+  badge?: string;
+  dependencyNotes?: string;
+  automabilityCounts?: Record<string, number>;
+  cases: TestCase[];
+}
 
 interface Props {
   run: Run;
@@ -27,6 +89,7 @@ interface Props {
   initialTest: string | null;
   error: string | null;
   onDismissError: () => void;
+  onFlowAnalyzed?: (analysis: FlowAnalysisResult) => void;
   onExecute: (req: ExecuteRequest) => void;
   onStop: () => void;
   onContinue: () => void;
@@ -316,7 +379,8 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
           <Icon name={result.outcome === "bug_detected" ? "stop" : "warn"} />
           <div className="grid gap-1">
             <span>
-              <b>{result.outcome === "bug_detected" ? "Failed." : "Blocked."}</b> {result.failure_reason ?? result.evidence_summary}
+              <b>{result.outcome === "bug_detected" ? "Failed." : "Blocked."}</b>{" "}
+              {result.failure_reason ?? result.evidence_summary}
             </span>
             {result.outcome === "agent_blocked" && result.blocker_action_needed && (
               <span>
@@ -337,7 +401,13 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
           {steps.length > 0 && (
             <div className="film" role="group" aria-label="Steps">
               {steps.map((s, i) => (
-                <button key={i} type="button" aria-current={i === k} aria-label={`Step ${s.step}: ${s.action}${s.target ? ` ${s.target}` : ""}`} onClick={() => setPicked(i)}>
+                <button
+                  key={i}
+                  type="button"
+                  aria-current={i === k}
+                  aria-label={`Step ${s.step}: ${s.action}${s.target ? ` ${s.target}` : ""}`}
+                  onClick={() => setPicked(i)}
+                >
                   <Screenshot path={s.screenshot_path} alt="" />
                   <span>Step {s.step}</span>
                 </button>
@@ -425,11 +495,157 @@ function outcomeExtra(res: BrowserCompletedData): string {
   return ` · ${parts.join(" · ")}`;
 }
 
-export default function Execute({ run, view, dbProfiles, liveSince, planIds, initialTest, error, onDismissError, onExecute, onStop, onContinue }: Props) {
+function AutomabilitySummary({ counts }: { counts?: Record<string, number> }) {
+  if (!counts) return null;
+  const entries = (["ui_ready", "needs_db", "multi_role", "manual_review"] as const).filter(
+    (tag) => (counts[tag] ?? 0) > 0,
+  );
+  if (entries.length === 0) return null;
+  return (
+    <>
+      {entries.map((tag) => (
+        <Pill key={tag} tone={TRIAGE_META[tag].tone}>
+          {counts[tag]} {TRIAGE_META[tag].label}
+        </Pill>
+      ))}
+    </>
+  );
+}
+
+function GroupCard({
+  group,
+  selectedIds,
+  expanded,
+  resultsById,
+  triageById,
+  showOrderIndex,
+  onToggleExpand,
+  onToggleGroup,
+  onToggleCase,
+}: {
+  group: TestGroup;
+  selectedIds: Set<string>;
+  expanded: boolean;
+  resultsById: Record<string, BrowserCompletedData | undefined>;
+  triageById?: Record<string, CaseTriageItem>;
+  showOrderIndex?: boolean;
+  onToggleExpand: () => void;
+  onToggleGroup: (checked: boolean) => void;
+  onToggleCase: (id: string) => void;
+}) {
+  const countInGroup = group.cases.length;
+  const checkedCount = group.cases.filter((c) => selectedIds.has(c.id)).length;
+  const allChecked = countInGroup > 0 && checkedCount === countInGroup;
+  const partial = checkedCount > 0 && checkedCount < countInGroup;
+
+  const passedInGroup = group.cases.filter((c) => resultsById[c.id]?.outcome === "test_passed").length;
+  const issueInGroup = group.cases.filter((c) => {
+    const o = resultsById[c.id]?.outcome;
+    return o === "bug_detected" || o === "agent_blocked";
+  }).length;
+
+  return (
+    <div className={`sel-card ${checkedCount > 0 ? "active" : ""}`}>
+      <div className="sel-card-head">
+        <input
+          type="checkbox"
+          aria-label={`Select ${group.label}`}
+          checked={allChecked}
+          ref={(el) => {
+            if (el) el.indeterminate = partial;
+          }}
+          onChange={(e) => onToggleGroup(e.target.checked)}
+        />
+        <button type="button" className="sel-card-btn" aria-expanded={expanded} onClick={onToggleExpand}>
+          <span className="sel-card-title">
+            {group.badge && <span className="tag">{group.badge}</span>}
+            <span>{group.label}</span>
+          </span>
+          {group.subtitle && <span className="text-[13px] text-mute">{group.subtitle}</span>}
+          <span className="sel-card-meta">
+            <span>
+              {checkedCount}/{countInGroup} selected
+            </span>
+            {passedInGroup > 0 && <span className="text-ok">{passedInGroup} passed</span>}
+            {issueInGroup > 0 && <span className="text-warn">{issueInGroup} failed/blocked</span>}
+            {group.dependencyNotes && <span>· {group.dependencyNotes}</span>}
+          </span>
+          {group.automabilityCounts && (
+            <span className="mt-1 flex flex-wrap gap-1.5">
+              <AutomabilitySummary counts={group.automabilityCounts} />
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={expanded ? `Collapse ${group.label}` : `Expand ${group.label}`}
+          aria-expanded={expanded}
+          onClick={onToggleExpand}
+        >
+          <Icon name={expanded ? "up" : "down"} size={15} />
+        </button>
+      </div>
+      {expanded && (
+        <div className="sel-card-body">
+          {group.cases.map((tc, idx) => {
+            const res = resultsById[tc.id];
+            const triage = triageById?.[tc.id];
+            return (
+              <label key={tc.id} className="sel-tc cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selectedIds.has(tc.id)}
+                  onChange={() => onToggleCase(tc.id)}
+                />
+                <span className="mono whitespace-nowrap">
+                  {showOrderIndex ? `${idx + 1}. ` : ""}
+                  {tc.test_id}
+                </span>
+                <span className="sel-tc-title">
+                  <span className="text-ink">{tc.title}</span>
+                  {triage && (
+                    <Pill tone={TRIAGE_META[triage.automability].tone}>
+                      {TRIAGE_META[triage.automability].label}
+                    </Pill>
+                  )}
+                  {triage?.reason && <span className="sel-tc-reason">{triage.reason}</span>}
+                </span>
+                <span className="justify-self-end">
+                  {res ? (
+                    <OutcomeBadge outcome={res.outcome} />
+                  ) : (
+                    <span className="tag">Not run</span>
+                  )}
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function Execute({
+  run,
+  view,
+  dbProfiles,
+  liveSince,
+  planIds,
+  initialTest,
+  error,
+  onDismissError,
+  onFlowAnalyzed,
+  onExecute,
+  onStop,
+  onContinue,
+}: Props) {
   const agy = run.model_pairing.provider === "agy";
   const [picked, setPicked] = useState<"1" | "2" | "3">("2");
   const concurrency = agy ? "1" : picked;
   const [headless, setHeadless] = useState(true);
+  const [readonlyMode, setReadonlyMode] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [pickedDbMode, setPickedDbMode] = useState<"profile" | "dsn" | null>(null);
@@ -441,6 +657,27 @@ export default function Execute({ run, view, dbProfiles, liveSince, planIds, ini
   const [sel, setSel] = useState<string | null>(initialTest);
   const [now, setNow] = useState(() => Date.now());
 
+  // Selective test scope state
+  const [scopeMode, setScopeMode] = useState<ScopeMode>("all");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [categoryFacet, setCategoryFacet] = useState<CategoryFacet>("category");
+  const [selectedByMode, setSelectedByMode] = useState<Record<"story" | "category" | "flow", Set<string>>>(() => ({
+    story: new Set(),
+    category: new Set(),
+    flow: new Set(),
+  }));
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
+  const [executionOrderOverride, setExecutionOrderOverride] = useState<ExecutionOrder | null>(null);
+  const [stopOnFailure, setStopOnFailure] = useState(false);
+  const [pickerOpenAfterResults, setPickerOpenAfterResults] = useState(false);
+
+  // Opt-in AI Flow estimate & analysis state
+  const [flowEstimate, setFlowEstimate] = useState<FlowEstimate | null>(null);
+  const [estimateError, setEstimateError] = useState<string | null>(null);
+  const [analyzingFlows, setAnalyzingFlows] = useState(false);
+  const [analyzeError, setAnalyzeError] = useState<string | null>(null);
+  const [showReanalyzeConfirm, setShowReanalyzeConfirm] = useState(false);
+
   const live = liveSince !== null;
   useEffect(() => {
     if (!live) return;
@@ -448,9 +685,198 @@ export default function Execute({ run, view, dbProfiles, liveSince, planIds, ini
     return () => clearInterval(t);
   }, [live]);
 
-  const approved = run.test_cases.filter((t) => t.approved);
-  const needsDb = approved.some((t) => (t.execution_mode ?? "ui") !== "ui" || (t.db_checks?.length ?? 0) > 0);
-  const allDbOnly = approved.length > 0 && approved.every((t) => (t.execution_mode ?? "ui") === "db_only");
+  const approved = useMemo(() => run.test_cases.filter((t) => t.approved), [run.test_cases]);
+  const approvedById = useMemo(() => {
+    const map = new Map<string, TestCase>();
+    for (const tc of approved) map.set(tc.id, tc);
+    return map;
+  }, [approved]);
+
+  // Fetch 0-token flow estimate when user visits the AI Flow tab (never triggers LLM analysis).
+  useEffect(() => {
+    if (scopeMode !== "flow") return;
+    let cancelled = false;
+    api.flowEstimate(run.id).then(
+      (est) => {
+        if (cancelled) return;
+        setFlowEstimate(est);
+        setEstimateError(null);
+      },
+      (e) => {
+        if (cancelled) return;
+        setEstimateError(errorMessage(e));
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [scopeMode, run.id, run.updated_at, run.flow_analysis]);
+
+  const results = run.test_cases
+    .map((t) => view.results[t.id])
+    .filter((r): r is BrowserCompletedData => !!r);
+  const pre = !live && results.length === 0;
+  const failed = results.filter((r) => r.outcome === "bug_detected");
+  const blocked = results.filter((r) => r.outcome === "agent_blocked");
+  const notPassed = results.filter((r) => r.outcome !== "test_passed");
+  const notRunCount = approved.filter((t) => !view.results[t.id]).length;
+
+  // Apply quick status filter to approved cases
+  const filteredApproved = useMemo(() => {
+    if (statusFilter === "not_run") {
+      return approved.filter((t) => !view.results[t.id]);
+    }
+    if (statusFilter === "failed_blocked") {
+      return approved.filter((t) => {
+        const o = view.results[t.id]?.outcome;
+        return o === "bug_detected" || o === "agent_blocked";
+      });
+    }
+    return approved;
+  }, [approved, statusFilter, view.results]);
+
+  const reqTitleMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of run.requirements) map.set(r.req_id, r.title);
+    return map;
+  }, [run.requirements]);
+
+  // Deterministic Story groups (0 tokens)
+  const storyGroups = useMemo<TestGroup[]>(() => {
+    const buckets = new Map<string, TestCase[]>();
+    for (const tc of filteredApproved) {
+      const primaryReq = tc.source_req_ids[0]?.trim() || "__unlinked__";
+      const list = buckets.get(primaryReq);
+      if (list) list.push(tc);
+      else buckets.set(primaryReq, [tc]);
+    }
+    const groups: TestGroup[] = [];
+    for (const [reqId, cases] of buckets.entries()) {
+      if (reqId === "__unlinked__") {
+        groups.push({
+          key: "story:__unlinked__",
+          label: "Unlinked / General",
+          subtitle: "Test cases without a linked story or requirement ID.",
+          cases,
+        });
+      } else {
+        const title = reqTitleMap.get(reqId);
+        groups.push({
+          key: `story:${reqId}`,
+          badge: reqId,
+          label: title && title !== reqId ? title : reqId,
+          cases,
+        });
+      }
+    }
+    return groups;
+  }, [filteredApproved, reqTitleMap]);
+
+  // Deterministic Category groups (0 tokens)
+  const categoryGroups = useMemo<TestGroup[]>(() => {
+    const buckets = new Map<string, TestCase[]>();
+    for (const tc of filteredApproved) {
+      let bucketKey = "";
+      if (categoryFacet === "category") {
+        bucketKey = (tc.category || "").trim() || DIM_LABELS[tc.dimension] || tc.dimension || "General";
+      } else if (categoryFacet === "dimension") {
+        bucketKey = DIM_LABELS[tc.dimension] || tc.dimension || "General";
+      } else if (categoryFacet === "severity") {
+        bucketKey = tc.severity || "high";
+      } else {
+        bucketKey = (tc.persona || "").trim() || "default_user";
+      }
+      const list = buckets.get(bucketKey);
+      if (list) list.push(tc);
+      else buckets.set(bucketKey, [tc]);
+    }
+    const keys = Array.from(buckets.keys());
+    if (categoryFacet === "severity") {
+      keys.sort((a, b) => {
+        const ia = SEV_ORDER.indexOf(a);
+        const ib = SEV_ORDER.indexOf(b);
+        return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+      });
+    } else {
+      keys.sort((a, b) => a.localeCompare(b));
+    }
+    return keys.map((k) => ({
+      key: `cat:${categoryFacet}:${k}`,
+      label: categoryFacet === "severity" ? k[0].toUpperCase() + k.slice(1) : k,
+      cases: buckets.get(k) ?? [],
+    }));
+  }, [filteredApproved, categoryFacet]);
+
+  // AI Flow groups (from cached run.flow_analysis)
+  const cachedFlowAnalysis = run.flow_analysis ?? null;
+  const filteredIdSet = useMemo(() => new Set(filteredApproved.map((t) => t.id)), [filteredApproved]);
+
+  const flowGroups = useMemo<TestGroup[]>(() => {
+    if (!cachedFlowAnalysis) return [];
+    const groups: TestGroup[] = [];
+    for (const fl of [...cachedFlowAnalysis.flows].sort((a, b) => a.recommended_order - b.recommended_order)) {
+      const cases = fl.test_case_ids
+        .filter((cid) => filteredIdSet.has(cid))
+        .map((cid) => approvedById.get(cid))
+        .filter((tc): tc is TestCase => Boolean(tc));
+      if (cases.length === 0) continue;
+      const counts: Record<string, number> = {
+        ui_ready: 0,
+        needs_db: 0,
+        multi_role: 0,
+        manual_review: 0,
+      };
+      for (const tc of cases) {
+        const tag = cachedFlowAnalysis.case_triage[tc.id]?.automability ?? "ui_ready";
+        counts[tag] = (counts[tag] ?? 0) + 1;
+      }
+      groups.push({
+        key: `flow:${fl.id}`,
+        badge: `Flow #${fl.recommended_order}`,
+        label: fl.name,
+        subtitle: fl.description || undefined,
+        dependencyNotes: fl.dependency_notes || undefined,
+        automabilityCounts: counts,
+        cases,
+      });
+    }
+    return groups;
+  }, [cachedFlowAnalysis, filteredIdSet, approvedById]);
+
+  // Compute the final ordered list of test case IDs to execute for the active scope mode.
+  const selectedCaseIds = useMemo<string[]>(() => {
+    if (scopeMode === "all") {
+      return filteredApproved.map((t) => t.id);
+    }
+    const modeSet = selectedByMode[scopeMode];
+    if (scopeMode === "flow") {
+      // Preserve AI dependency order: Flow #1 -> Flow #2 -> ... and ordered TCs inside each flow.
+      const ordered: string[] = [];
+      const seen = new Set<string>();
+      for (const grp of flowGroups) {
+        for (const tc of grp.cases) {
+          if (modeSet.has(tc.id) && !seen.has(tc.id)) {
+            seen.add(tc.id);
+            ordered.push(tc.id);
+          }
+        }
+      }
+      return ordered;
+    }
+    return filteredApproved.filter((t) => modeSet.has(t.id)).map((t) => t.id);
+  }, [scopeMode, filteredApproved, selectedByMode, flowGroups]);
+
+  const selectedCases = useMemo(
+    () => selectedCaseIds.map((id) => approvedById.get(id)).filter((tc): tc is TestCase => Boolean(tc)),
+    [selectedCaseIds, approvedById],
+  );
+
+  const needsDb = selectedCases.some((t) => (t.execution_mode ?? "ui") !== "ui" || (t.db_checks?.length ?? 0) > 0);
+  const allDbOnly =
+    selectedCases.length > 0 && selectedCases.every((t) => (t.execution_mode ?? "ui") === "db_only");
+
+  const effectiveOrder: ExecutionOrder =
+    executionOrderOverride ?? (scopeMode === "flow" ? "sequential" : "parallel");
 
   const dbMode: "profile" | "dsn" =
     pickedDbMode === "profile" && dbProfiles.length === 0
@@ -460,14 +886,98 @@ export default function Execute({ run, view, dbProfiles, liveSince, planIds, ini
     pickedDbProfile !== null && dbProfiles.some((p) => p.name === pickedDbProfile)
       ? pickedDbProfile
       : (dbProfiles[0]?.name ?? "");
-
-  const results = run.test_cases.map((t) => view.results[t.id]).filter((r): r is BrowserCompletedData => !!r);
-  const pre = !live && results.length === 0;
-  const failed = results.filter((r) => r.outcome === "bug_detected");
-  const blocked = results.filter((r) => r.outcome === "agent_blocked");
-  const notPassed = results.filter((r) => r.outcome !== "test_passed");
-
   const canTestDb = dbMode === "profile" ? Boolean(dbProfile) : Boolean(dbDsn.trim());
+
+  const updateModeSelection = (mode: "story" | "category" | "flow", updater: (prev: Set<string>) => Set<string>) => {
+    setSelectedByMode((prev) => ({
+      ...prev,
+      [mode]: updater(prev[mode]),
+    }));
+  };
+
+  const toggleGroupSelection = (mode: "story" | "category" | "flow", group: TestGroup, checked: boolean) => {
+    updateModeSelection(mode, (prev) => {
+      const next = new Set(prev);
+      for (const tc of group.cases) {
+        if (checked) next.add(tc.id);
+        else next.delete(tc.id);
+      }
+      return next;
+    });
+  };
+
+  const toggleSingleSelection = (mode: "story" | "category" | "flow", id: string) => {
+    updateModeSelection(mode, (prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const selectAllInGroups = (mode: "story" | "category" | "flow", groups: TestGroup[]) => {
+    updateModeSelection(mode, () => {
+      const next = new Set<string>();
+      for (const g of groups) {
+        for (const tc of g.cases) next.add(tc.id);
+      }
+      return next;
+    });
+  };
+
+  const clearModeSelection = (mode: "story" | "category" | "flow") => {
+    updateModeSelection(mode, () => new Set());
+  };
+
+  const selectUiReadyInFlows = () => {
+    if (!cachedFlowAnalysis) return;
+    updateModeSelection("flow", () => {
+      const next = new Set<string>();
+      for (const grp of flowGroups) {
+        for (const tc of grp.cases) {
+          const tag = cachedFlowAnalysis.case_triage[tc.id]?.automability ?? "ui_ready";
+          if (tag === "ui_ready") next.add(tc.id);
+        }
+      }
+      return next;
+    });
+  };
+
+  const toggleExpand = (key: string) => {
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const runAnalyzeFlows = async () => {
+    if (analyzingFlows) return;
+    setAnalyzingFlows(true);
+    setAnalyzeError(null);
+    try {
+      const res = await api.analyzeFlows(run.id);
+      onFlowAnalyzed?.(res);
+      setShowReanalyzeConfirm(false);
+      // Pre-select UI-ready cases from the fresh flow analysis so user can immediately review or run.
+      const uiReady = new Set<string>();
+      for (const fl of res.flows) {
+        for (const cid of fl.test_case_ids) {
+          const tag = res.case_triage[cid]?.automability ?? "ui_ready";
+          if (tag === "ui_ready") uiReady.add(cid);
+        }
+      }
+      setSelectedByMode((prev) => ({
+        ...prev,
+        flow: uiReady.size > 0 ? uiReady : new Set(res.flows.flatMap((f) => f.test_case_ids)),
+      }));
+    } catch (e) {
+      setAnalyzeError(errorMessage(e));
+    } finally {
+      setAnalyzingFlows(false);
+    }
+  };
 
   const testDbConnection = async () => {
     if (testingDb || !canTestDb) return;
@@ -486,8 +996,18 @@ export default function Execute({ run, view, dbProfiles, liveSince, planIds, ini
     }
   };
 
-  const start = (ids: string[]) => {
-    const req: ExecuteRequest = { test_case_ids: ids, concurrency: Number(concurrency) as 1 | 2 | 3, headless };
+  const start = (ids: string[], opts?: { order?: ExecutionOrder; stopEarly?: boolean }) => {
+    if (ids.length === 0) return;
+    const order = opts?.order ?? effectiveOrder;
+    const stopEarly = opts?.stopEarly ?? (order === "sequential" && stopOnFailure);
+    const req: ExecuteRequest = {
+      test_case_ids: ids,
+      concurrency: order === "sequential" ? 1 : (Number(concurrency) as 1 | 2 | 3),
+      execution_order: order,
+      stop_on_failure: stopEarly,
+      headless,
+      readonly_mode: readonlyMode,
+    };
     if (username.trim()) req.login_username = username.trim();
     if (password) req.login_password = password;
     if (dbMode === "dsn" && dbDsn.trim()) {
@@ -500,6 +1020,7 @@ export default function Execute({ run, view, dbProfiles, liveSince, planIds, ini
     setDbTestResult(null);
     setDbTestError(null);
     setSel(null);
+    setPickerOpenAfterResults(false);
     onExecute(req);
   };
 
@@ -599,7 +1120,11 @@ export default function Execute({ run, view, dbProfiles, liveSince, planIds, ini
                 {` · ${Math.round(dbTestResult.latency_ms)} ms`}
               </Pill>
               {dbTestResult.detail && (
-                <span className={`min-w-0 max-w-full [overflow-wrap:anywhere] text-[13px] ${dbTestResult.ok ? "text-mute" : "text-bad"}`}>
+                <span
+                  className={`min-w-0 max-w-full [overflow-wrap:anywhere] text-[13px] ${
+                    dbTestResult.ok ? "text-mute" : "text-bad"
+                  }`}
+                >
                   {dbTestResult.detail}
                 </span>
               )}
@@ -618,27 +1143,382 @@ export default function Execute({ run, view, dbProfiles, liveSince, planIds, ini
     </>
   );
 
+  const selectionPanel = (
+    <section className="sel-panel" aria-labelledby="sel-scope-h">
+      <div className="sel-bar">
+        <div>
+          <h2 className="h2 m-0" id="sel-scope-h">
+            Test selection
+          </h2>
+          <p className="hint m-0">
+            Choose all approved cases, specific stories, a category/facet, or AI-analyzed business flows.
+          </p>
+        </div>
+        <Segmented
+          label="Test selection mode"
+          options={SCOPE_OPTIONS}
+          value={scopeMode}
+          onChange={(nextMode) => {
+            setScopeMode(nextMode);
+            setExecutionOrderOverride(null);
+          }}
+        />
+      </div>
+
+      {/* Quick status filter */}
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter by execution status">
+        <span className="text-[13px] text-mute">Status filter:</span>
+        {(
+          [
+            ["all", `All approved (${approved.length})`],
+            ["not_run", `Not run only (${notRunCount})`],
+            ["failed_blocked", `Failed & blocked (${notPassed.length})`],
+          ] as const
+        ).map(([val, label]) => (
+          <button
+            key={val}
+            type="button"
+            className="chip-btn choice"
+            aria-pressed={statusFilter === val}
+            onClick={() => setStatusFilter(val)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {scopeMode === "all" && (
+        <div className="import-source-bar">
+          <div className="min-w-0">
+            <div className="font-medium text-ink">
+              {selectedCaseIds.length} test case{selectedCaseIds.length === 1 ? "" : "s"} queued
+            </div>
+            <div className="text-[13px] text-mute">
+              0 analysis tokens · runs every approved case matching the active status filter.
+            </div>
+          </div>
+          <Pill tone="acc">{selectedCaseIds.length} selected</Pill>
+        </div>
+      )}
+
+      {scopeMode === "story" && (
+        <div className="grid gap-2.5">
+          <div className="sel-bar">
+            <span className="text-[13px] text-mute">
+              {storyGroups.length} stor{storyGroups.length === 1 ? "y" : "ies"} · 0 tokens (grouped from requirements /
+              RTM)
+            </span>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="ghost sm"
+                disabled={storyGroups.length === 0}
+                onClick={() => selectAllInGroups("story", storyGroups)}
+              >
+                Select all
+              </button>
+              <button
+                type="button"
+                className="ghost sm"
+                disabled={selectedByMode.story.size === 0}
+                onClick={() => clearModeSelection("story")}
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+          {storyGroups.length === 0 ? (
+            <div className="empty">No approved test cases match this status filter.</div>
+          ) : (
+            <div className="sel-list">
+              {storyGroups.map((grp) => (
+                <GroupCard
+                  key={grp.key}
+                  group={grp}
+                  selectedIds={selectedByMode.story}
+                  expanded={expandedGroups.has(grp.key)}
+                  resultsById={view.results}
+                  onToggleExpand={() => toggleExpand(grp.key)}
+                  onToggleGroup={(checked) => toggleGroupSelection("story", grp, checked)}
+                  onToggleCase={(id) => toggleSingleSelection("story", id)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {scopeMode === "category" && (
+        <div className="grid gap-2.5">
+          <div className="sel-bar">
+            <Segmented
+              label="Category grouping"
+              options={FACET_OPTIONS}
+              value={categoryFacet}
+              onChange={setCategoryFacet}
+            />
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="ghost sm"
+                disabled={categoryGroups.length === 0}
+                onClick={() => selectAllInGroups("category", categoryGroups)}
+              >
+                Select all
+              </button>
+              <button
+                type="button"
+                className="ghost sm"
+                disabled={selectedByMode.category.size === 0}
+                onClick={() => clearModeSelection("category")}
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+          {categoryGroups.length === 0 ? (
+            <div className="empty">No approved test cases match this status filter.</div>
+          ) : (
+            <div className="sel-list">
+              {categoryGroups.map((grp) => (
+                <GroupCard
+                  key={grp.key}
+                  group={grp}
+                  selectedIds={selectedByMode.category}
+                  expanded={expandedGroups.has(grp.key)}
+                  resultsById={view.results}
+                  onToggleExpand={() => toggleExpand(grp.key)}
+                  onToggleGroup={(checked) => toggleGroupSelection("category", grp, checked)}
+                  onToggleCase={(id) => toggleSingleSelection("category", id)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {scopeMode === "flow" && (
+        <div className="grid gap-3">
+          {estimateError && (
+            <div className="banner bad m-0" role="alert">
+              <Icon name="stop" />
+              <span className="flex-1">{estimateError}</span>
+            </div>
+          )}
+          {analyzeError && (
+            <div className="banner bad m-0" role="alert">
+              <Icon name="stop" />
+              <span className="flex-1">{analyzeError}</span>
+              <button type="button" className="icon-btn" aria-label="Dismiss error" onClick={() => setAnalyzeError(null)}>
+                <Icon name="x" />
+              </button>
+            </div>
+          )}
+
+          {(!cachedFlowAnalysis || showReanalyzeConfirm) && (
+            <div className="banner warn m-0" role="status">
+              <Icon name="warn" />
+              <div className="grid flex-1 gap-2">
+                <div>
+                  <b>AI Flow analysis uses CLI tokens/quota.</b>{" "}
+                  {flowEstimate?.disclaimer ??
+                    `Running this will call ${run.model_pairing.provider} (${run.model_pairing.reviewer_model}) over ${approved.length} approved test case(s) to group business flows, order dependencies, and tag execution readiness.`}
+                </div>
+                {flowEstimate && (
+                  <div className="mono text-[12.5px]">
+                    {flowEstimate.approved_count} approved case{flowEstimate.approved_count === 1 ? "" : "s"} ·{" "}
+                    {flowEstimate.estimated_calls} AI call{flowEstimate.estimated_calls === 1 ? "" : "s"}
+                    {flowEstimate.chunk_count > 1 ? ` (${flowEstimate.chunk_count} chunks + 1 merge)` : ""} ·{" "}
+                    {flowEstimate.provider}:{flowEstimate.model}
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={analyzingFlows || approved.length === 0}
+                    onClick={() => void runAnalyzeFlows()}
+                  >
+                    <Icon name={analyzingFlows ? "spin" : "sparkle"} size={15} />
+                    {analyzingFlows
+                      ? "Analyzing flows…"
+                      : cachedFlowAnalysis
+                        ? "Confirm & re-analyze flows"
+                        : "Analyze flows with AI"}
+                  </button>
+                  {cachedFlowAnalysis && (
+                    <button
+                      type="button"
+                      className="ghost sm"
+                      disabled={analyzingFlows}
+                      onClick={() => setShowReanalyzeConfirm(false)}
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {cachedFlowAnalysis && (
+            <>
+              {flowEstimate?.is_stale && !showReanalyzeConfirm && (
+                <div className="banner warn m-0" role="status">
+                  <Icon name="warn" />
+                  <span className="flex-1">
+                    Test cases changed since the last AI flow analysis. Re-analyze to refresh flow groupings (uses
+                    tokens).
+                  </span>
+                  <button
+                    type="button"
+                    className="ghost sm"
+                    disabled={analyzingFlows}
+                    onClick={() => setShowReanalyzeConfirm(true)}
+                  >
+                    Re-analyze
+                  </button>
+                </div>
+              )}
+
+              <div className="import-source-bar">
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium text-ink">
+                    {flowGroups.length} AI flow{flowGroups.length === 1 ? "" : "s"} cached
+                  </div>
+                  <div className="text-[13px] text-mute">
+                    {cachedFlowAnalysis.summary} ({cachedFlowAnalysis.provider}:{cachedFlowAnalysis.model})
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button type="button" className="ghost sm" onClick={selectUiReadyInFlows}>
+                    Select UI-ready only
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost sm"
+                    disabled={flowGroups.length === 0}
+                    onClick={() => selectAllInGroups("flow", flowGroups)}
+                  >
+                    Select all
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost sm"
+                    disabled={selectedByMode.flow.size === 0}
+                    onClick={() => clearModeSelection("flow")}
+                  >
+                    Clear
+                  </button>
+                  {!showReanalyzeConfirm && (
+                    <button
+                      type="button"
+                      className="ghost sm"
+                      disabled={analyzingFlows}
+                      onClick={() => setShowReanalyzeConfirm(true)}
+                    >
+                      <Icon name="sparkle" size={14} />
+                      Re-analyze
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {flowGroups.length === 0 ? (
+                <div className="empty">No AI flow test cases match the active status filter.</div>
+              ) : (
+                <div className="sel-list">
+                  {flowGroups.map((grp) => (
+                    <GroupCard
+                      key={grp.key}
+                      group={grp}
+                      selectedIds={selectedByMode.flow}
+                      expanded={expandedGroups.has(grp.key)}
+                      resultsById={view.results}
+                      triageById={cachedFlowAnalysis.case_triage}
+                      showOrderIndex
+                      onToggleExpand={() => toggleExpand(grp.key)}
+                      onToggleGroup={(checked) => toggleGroupSelection("flow", grp, checked)}
+                      onToggleCase={(id) => toggleSingleSelection("flow", id)}
+                    />
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+
   const settings = (
     <div className="rows">
       <div className="row">
         <div>
-          <span className="t">Parallel runners</span>
-          <span className="d">{agy ? "Runs on agy use one runner at a time." : "More runners finish sooner and make more calls at once."}</span>
+          <span className="t">Execution order</span>
+          <span className="d">
+            {scopeMode === "flow"
+              ? "Sequential follows the AI dependency order (default for AI Flows). Switch to Parallel if flows are independent."
+              : "Parallel runs independent cases concurrently; Sequential runs one by one in list order."}
+          </span>
         </div>
         <Segmented
-          label="Parallel runners"
-          options={[["1", "×1"], ["2", "×2"], ["3", "×3"]] as const}
-          value={concurrency}
-          onChange={setPicked}
-          disabled={agy ? ["2", "3"] : []}
+          label="Execution order"
+          options={[
+            ["sequential", "Sequential"],
+            ["parallel", "Parallel"],
+          ] as const}
+          value={effectiveOrder}
+          onChange={setExecutionOrderOverride}
         />
       </div>
+      {effectiveOrder === "sequential" ? (
+        <div className="row">
+          <div>
+            <span className="t">Stop flow on failure / block</span>
+            <span className="d">
+              Halt remaining tests in this sequential batch if an upstream case fails or gets blocked.
+            </span>
+          </div>
+          <Switch label="Stop flow on failure or block" checked={stopOnFailure} onChange={setStopOnFailure} />
+        </div>
+      ) : (
+        <div className="row">
+          <div>
+            <span className="t">Parallel runners</span>
+            <span className="d">
+              {agy ? "Runs on agy use one runner at a time." : "More runners finish sooner and make more calls at once."}
+            </span>
+          </div>
+          <Segmented
+            label="Parallel runners"
+            options={[
+              ["1", "×1"],
+              ["2", "×2"],
+              ["3", "×3"],
+            ] as const}
+            value={concurrency}
+            onChange={setPicked}
+            disabled={agy ? ["2", "3"] : []}
+          />
+        </div>
+      )}
       <div className="row">
         <div>
           <span className="t">Headless</span>
           <span className="d">Hide the browser windows while tests run.</span>
         </div>
         <Switch label="Headless" checked={headless} onChange={setHeadless} />
+      </div>
+      <div className="row">
+        <div>
+          <span className="t">Read-only mode (block non-GET)</span>
+          <span className="d">
+            Abort POST/PUT/PATCH/DELETE mutations (login/auth stays allowed) so staging inspection creates zero test
+            records.
+          </span>
+        </div>
+        <Switch label="Read-only mode" checked={readonlyMode} onChange={setReadonlyMode} />
       </div>
       {run.preset === "custom" && (
         <>
@@ -649,7 +1529,13 @@ export default function Execute({ run, view, dbProfiles, liveSince, planIds, ini
               </label>
               <span className="d">For sites that need a login. Optional.</span>
             </div>
-            <input id="ex-user" className="field sm:w-64" autoComplete="off" value={username} onChange={(e) => setUsername(e.target.value)} />
+            <input
+              id="ex-user"
+              className="field sm:w-64"
+              autoComplete="off"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+            />
           </div>
           <div className="row">
             <div>
@@ -708,14 +1594,24 @@ export default function Execute({ run, view, dbProfiles, liveSince, planIds, ini
 
   const current = results.find((r) => r.test_case_id === sel) ?? notPassed[0] ?? results[0];
 
+  const barSummary = allDbOnly
+    ? "Read-only database checks only"
+    : [
+        `Up to ${selectedCaseIds.length * MAX_STEPS} model calls`,
+        effectiveOrder === "sequential" ? "Sequential" : `×${concurrency} parallel`,
+        readonlyMode ? "Read-only" : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
   return (
     <PageFrame
       label="Step 4 of 5"
       title="Execute"
       lede={
         allDbOnly
-          ? `Run the ${approved.length} approved database verification case${approved.length === 1 ? "" : "s"} with read-only SQL checks.`
-          : `Run the ${approved.length} approved case${approved.length === 1 ? "" : "s"} in a real browser. Every step is checked against the safety limits.`
+          ? `Run ${selectedCaseIds.length} of ${approved.length} approved database verification case${approved.length === 1 ? "" : "s"} with read-only SQL checks.`
+          : `Select all tests, specific stories, a category, or AI-analyzed flows from ${approved.length} approved case${approved.length === 1 ? "" : "s"}. Every step is checked against safety limits.`
       }
       error={error}
       onDismissError={onDismissError}
@@ -729,42 +1625,77 @@ export default function Execute({ run, view, dbProfiles, liveSince, planIds, ini
           </>
         ) : pre ? (
           <>
-            <BarNote>{allDbOnly ? "Read-only database checks only" : `Up to ${approved.length * MAX_STEPS} model calls`}</BarNote>
-            <button type="button" className="primary" disabled={approved.length === 0} onClick={() => start(approved.map((t) => t.id))}>
-              Run {approved.length} approved test{approved.length === 1 ? "" : "s"}
+            <BarNote>{barSummary}</BarNote>
+            <button
+              type="button"
+              className="primary"
+              disabled={selectedCaseIds.length === 0}
+              onClick={() => start(selectedCaseIds)}
+            >
+              Run {selectedCaseIds.length} selected test{selectedCaseIds.length === 1 ? "" : "s"}
             </button>
           </>
         ) : (
           <>
-            <BarNote />
-            {blocked.length > 0 && (
-              <button type="button" className="ghost" onClick={() => start(blocked.map((r) => r.test_case_id))}>
-                Rerun blocked ({blocked.length})
+            <BarNote>{pickerOpenAfterResults ? barSummary : `${results.length} of ${approved.length} approved executed`}</BarNote>
+            {pickerOpenAfterResults ? (
+              <button
+                type="button"
+                className="primary"
+                disabled={selectedCaseIds.length === 0}
+                onClick={() => start(selectedCaseIds)}
+              >
+                Run {selectedCaseIds.length} selected test{selectedCaseIds.length === 1 ? "" : "s"}
               </button>
+            ) : (
+              <>
+                {blocked.length > 0 && (
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => start(blocked.map((r) => r.test_case_id), { order: "parallel", stopEarly: false })}
+                  >
+                    Rerun blocked ({blocked.length})
+                  </button>
+                )}
+                {failed.length > 0 && blocked.length > 0 && (
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => start(notPassed.map((r) => r.test_case_id), { order: "parallel", stopEarly: false })}
+                  >
+                    Rerun failed &amp; blocked ({notPassed.length})
+                  </button>
+                )}
+                {failed.length > 0 && blocked.length === 0 && (
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => start(failed.map((r) => r.test_case_id), { order: "parallel", stopEarly: false })}
+                  >
+                    Rerun failed ({failed.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => setPickerOpenAfterResults(true)}
+                >
+                  Select batch to run
+                </button>
+                <button type="button" className="primary" onClick={onContinue}>
+                  Continue to sign-off
+                </button>
+              </>
             )}
-            {failed.length > 0 && blocked.length > 0 && (
-              <button type="button" className="ghost" onClick={() => start(notPassed.map((r) => r.test_case_id))}>
-                Rerun failed &amp; blocked ({notPassed.length})
-              </button>
-            )}
-            {failed.length > 0 && blocked.length === 0 && (
-              <button type="button" className="ghost" onClick={() => start(failed.map((r) => r.test_case_id))}>
-                Rerun failed ({failed.length})
-              </button>
-            )}
-            <button type="button" className="ghost" onClick={() => start(approved.map((t) => t.id))}>
-              Run all again
-            </button>
-            <button type="button" className="primary" onClick={onContinue}>
-              Continue to sign-off
-            </button>
           </>
         )
       }
     >
       {pre && (
         <>
-          <h2 className="h2 mt-0">Run settings</h2>
+          {selectionPanel}
+          <h2 className="h2">Run settings</h2>
           {settings}
           <h2 className="h2">Results</h2>
           <div className="empty">
@@ -772,7 +1703,7 @@ export default function Execute({ run, view, dbProfiles, liveSince, planIds, ini
             <span>
               {allDbOnly
                 ? "No results yet. Read-only SQL checks run directly against the selected database target."
-                : `No results yet. Each test takes up to ${MAX_STEPS} model calls.`}
+                : `No results yet. Each browser test takes up to ${MAX_STEPS} model calls.`}
             </span>
           </div>
         </>
@@ -787,10 +1718,17 @@ export default function Execute({ run, view, dbProfiles, liveSince, planIds, ini
               {doneLive} of {planIds.length} done
             </span>
             <span>
-              {concurrency} runner{concurrency === "1" ? "" : "s"}
+              {effectiveOrder === "sequential" ? "Sequential (×1)" : `${concurrency} runner${concurrency === "1" ? "" : "s"}`}
             </span>
           </div>
-          <div className="prog" role="progressbar" aria-label="Execution progress" aria-valuemin={0} aria-valuemax={planIds.length} aria-valuenow={doneLive}>
+          <div
+            className="prog"
+            role="progressbar"
+            aria-label="Execution progress"
+            aria-valuemin={0}
+            aria-valuemax={planIds.length}
+            aria-valuenow={doneLive}
+          >
             <i style={{ width: `${planIds.length ? (doneLive / planIds.length) * 100 : 0}%` }} />
           </div>
           <h2 className="h2">Results</h2>
@@ -800,6 +1738,44 @@ export default function Execute({ run, view, dbProfiles, liveSince, planIds, ini
 
       {!live && !pre && current && (
         <>
+          {notRunCount > 0 && !pickerOpenAfterResults && (
+            <div className="banner info" role="status">
+              <Icon name="sparkle" />
+              <span className="flex-1">
+                {results.length} of {approved.length} approved tests have results ({notRunCount} not run yet). Pick
+                another story, category, or AI flow to continue incrementally.
+              </span>
+              <button
+                type="button"
+                className="ghost sm"
+                onClick={() => {
+                  setStatusFilter("not_run");
+                  setPickerOpenAfterResults(true);
+                }}
+              >
+                Select next batch
+              </button>
+            </div>
+          )}
+
+          {pickerOpenAfterResults && (
+            <div className="cov-box mb-6">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="font-semibold text-ink">Select &amp; run next batch</span>
+                <button
+                  type="button"
+                  className="ghost sm"
+                  onClick={() => setPickerOpenAfterResults(false)}
+                >
+                  Hide picker
+                </button>
+              </div>
+              {selectionPanel}
+              <h2 className="h2">Run settings</h2>
+              {settings}
+            </div>
+          )}
+
           <div className="exec-grid">
             <section aria-labelledby="res-h">
               <h2 className="h2 mt-0" id="res-h">
@@ -812,7 +1788,13 @@ export default function Execute({ run, view, dbProfiles, liveSince, planIds, ini
                 {results.map((r) => {
                   const tc = run.test_cases.find((t) => t.id === r.test_case_id);
                   return (
-                    <button key={r.test_case_id} type="button" className="res" aria-current={r === current} onClick={() => setSel(r.test_case_id)}>
+                    <button
+                      key={r.test_case_id}
+                      type="button"
+                      className="res"
+                      aria-current={r === current}
+                      onClick={() => setSel(r.test_case_id)}
+                    >
                       <span className="mono">{r.test_id}</span>
                       <span>{tc?.title ?? r.test_id}</span>
                       <OutcomeBadge outcome={r.outcome} extra={outcomeExtra(r)} />
@@ -823,10 +1805,14 @@ export default function Execute({ run, view, dbProfiles, liveSince, planIds, ini
             </section>
             <Evidence key={current.test_case_id} result={current} />
           </div>
-          <details className="mt-8">
-            <summary className="flex min-h-9 cursor-pointer items-center font-medium text-acc">Run settings for reruns</summary>
-            {settings}
-          </details>
+          {!pickerOpenAfterResults && (
+            <details className="mt-8">
+              <summary className="flex min-h-9 cursor-pointer items-center font-medium text-acc">
+                Run settings for reruns
+              </summary>
+              {settings}
+            </details>
+          )}
         </>
       )}
     </PageFrame>

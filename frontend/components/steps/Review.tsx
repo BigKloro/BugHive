@@ -87,6 +87,7 @@ function blankApiCheck(index: number): ApiCheckSpec {
 
 const toDraft = (tc: TestCase): Draft => ({
   ...tc,
+  category: tc.category ?? "",
   execution_mode: tc.execution_mode ?? "ui",
   db_checks: (tc.db_checks ?? []).map((c) => ({
     ...c,
@@ -100,6 +101,7 @@ function blankCase(key: string, reqId?: string): Draft {
   return {
     key,
     dimension: "manual",
+    category: "",
     title: "New test case",
     severity: "medium",
     persona: "standard_user",
@@ -190,6 +192,7 @@ const toPayload = (drafts: Draft[]): TestCaseInput[] =>
           });
     const tc: TestCaseInput & { key?: string } = {
       ...d,
+      category: (d.category ?? "").trim(),
       execution_mode: mode,
       db_checks: dbChecks,
       api_checks: apiChecks,
@@ -810,6 +813,7 @@ export default function Review({
               <span className="mono">{id}</span>
               <button type="button" className="ttl" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : d.key)}>
                 <span>{d.title || "Untitled"}</span>
+                {d.category && <span className="tag">{d.category}</span>}
                 {mode !== "ui" && (
                   <span className="pill acc">
                     {mode === "db_only" ? "DB Only" : "UI + DB"}
@@ -926,6 +930,15 @@ export default function Review({
                     <input className="field" value={d.persona} onChange={(e) => update(d.key, { persona: e.target.value }, "persona")} />
                   </label>
                   <label>
+                    Category / Type
+                    <input
+                      className="field"
+                      placeholder="e.g. Functional, Integration, Security"
+                      value={d.category ?? ""}
+                      onChange={(e) => update(d.key, { category: e.target.value }, "category")}
+                    />
+                  </label>
+                  <label className="full">
                     Preconditions
                     <input className="field" value={d.preconditions} onChange={(e) => update(d.key, { preconditions: e.target.value }, "preconditions")} />
                   </label>

@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS sit_runs (
     spec_notes_json TEXT NOT NULL DEFAULT '[]',
     swarm_events_json TEXT NOT NULL DEFAULT '[]',
     signoff_json TEXT,
+    flow_analysis_json TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -45,6 +46,7 @@ CREATE TABLE IF NOT EXISTS test_cases (
     run_id TEXT NOT NULL,
     test_id TEXT NOT NULL,
     dimension TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL,
     severity TEXT NOT NULL DEFAULT 'high',
     persona TEXT NOT NULL DEFAULT 'standard_user',
@@ -115,8 +117,16 @@ class SitDatabase:
                 await db.execute(
                     "ALTER TABLE sit_runs ADD COLUMN spec_notes_json TEXT NOT NULL DEFAULT '[]';"
                 )
+            if "flow_analysis_json" not in cols:
+                await db.execute(
+                    "ALTER TABLE sit_runs ADD COLUMN flow_analysis_json TEXT;"
+                )
             tc_cur = await db.execute("PRAGMA table_info(test_cases);")
             tc_cols = {row[1] for row in await tc_cur.fetchall()}
+            if "category" not in tc_cols:
+                await db.execute(
+                    "ALTER TABLE test_cases ADD COLUMN category TEXT NOT NULL DEFAULT '';"
+                )
             if "execution_mode" not in tc_cols:
                 await db.execute(
                     "ALTER TABLE test_cases ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'ui';"
@@ -251,6 +261,7 @@ class SitDatabase:
             "spec_notes": ("spec_notes_json", json.dumps),
             "swarm_events": ("swarm_events_json", json.dumps),
             "signoff": ("signoff_json", lambda v: json.dumps(v) if v is not None else None),
+            "flow_analysis": ("flow_analysis_json", lambda v: json.dumps(v) if v is not None else None),
             "updated_at": ("updated_at", lambda v: v),
         }
         assignments: list[str] = []
@@ -286,17 +297,18 @@ class SitDatabase:
                 await db.execute(
                     """
                     INSERT INTO test_cases (
-                        id, run_id, test_id, dimension, title, severity, persona,
+                        id, run_id, test_id, dimension, category, title, severity, persona,
                         preconditions, navigation_goal, expected_observable_assertion,
                         source_req_ids_json, approved, sort_order, review_note,
                         execution_mode, db_checks_json, api_checks_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         case_id,
                         run_id,
                         tc["test_id"],
                         tc["dimension"],
+                        tc.get("category") or "",
                         tc["title"],
                         tc.get("severity", "high"),
                         tc.get("persona", "standard_user"),
@@ -326,6 +338,7 @@ class SitDatabase:
         col_map = {
             "test_id": ("test_id", lambda v: v),
             "dimension": ("dimension", lambda v: v),
+            "category": ("category", lambda v: v or ""),
             "title": ("title", lambda v: v),
             "severity": ("severity", lambda v: v),
             "persona": ("persona", lambda v: v),
@@ -462,11 +475,15 @@ class SitDatabase:
                 "spec_notes": json.loads(row["spec_notes_json"]),
                 "swarm_events": json.loads(row["swarm_events_json"]),
                 "signoff": json.loads(row["signoff_json"]) if row["signoff_json"] else None,
+                "flow_analysis": (
+                    json.loads(row["flow_analysis_json"]) if row["flow_analysis_json"] else None
+                ),
                 "test_cases": [
                     {
                         "id": t["id"],
                         "test_id": t["test_id"],
                         "dimension": t["dimension"],
+                        "category": t["category"] or "",
                         "title": t["title"],
                         "severity": t["severity"],
                         "persona": t["persona"],

@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import inspect
 import os
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
@@ -111,6 +112,20 @@ _STATIC_ASSET_EXTS = (
     ".map",
 )
 _NETWORK_RESOURCE_TYPES = frozenset({"xhr", "fetch", "document"})
+_READONLY_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+_READONLY_AUTH_PATH_RE = re.compile(
+    r"(?:^|/)(?:login|signin|sign-in|auth|token|session|oauth|logout|signout)(?:/|$)",
+    re.IGNORECASE,
+)
+
+
+def is_readonly_request_allowed(method: str, url: str) -> bool:
+    """Return True if an HTTP request is permitted under Read-Only Mode."""
+    m = (method or "GET").upper()
+    if m in _READONLY_SAFE_METHODS:
+        return True
+    parsed = urlparse(url or "")
+    return bool(_READONLY_AUTH_PATH_RE.search(parsed.path or ""))
 
 CHROMIUM_LAUNCH_ARGS: tuple[str, ...] = (
     "--disable-features=PasswordLeakDetection",
@@ -255,6 +270,12 @@ class PlaywrightBrowserAgent:
             )
 
         timing_line = f"\nMeasured Login Duration: {login_elapsed_ms:.0f} ms" if login_elapsed_ms is not None else ""
+        readonly_line = (
+            "\nRead-Only Mode: ACTIVE (non-GET mutations outside login/auth are aborted by the runner; "
+            "do not keep retrying blocked writes — verify read-only UI/state or report agent_blocked if a write is required)"
+            if request.readonly_mode
+            else ""
+        )
         warning_block = f"\nGUARDRAIL WARNING: {last_warning}\n" if last_warning else ""
 
         user_prompt = (
@@ -267,7 +288,8 @@ class PlaywrightBrowserAgent:
             f"Step: {step} of {max_steps}"
             f"{cred_hint}"
             f"{site_mem_block}"
-            f"{timing_line}\n"
+            f"{timing_line}"
+            f"{readonly_line}\n"
             f"Recent Trajectory:\n{history_block}\n"
             f"{warning_block}\n"
             f"Current Page Observation:\n{snapshot.untrusted_prompt_view}"
@@ -344,6 +366,7 @@ class PlaywrightBrowserAgent:
         loop_detector = LoopDetector()
         console_errors: list[str] = []
         recent_network: list[NetworkEvent] = []
+        readonly_blocked_requests: list[str] = []
         non_get_request_count = 0
         current_step = 0
         req_started: dict[int, float] = {}
@@ -381,10 +404,19 @@ class PlaywrightBrowserAgent:
                 if req_url.startswith(("data:", "blob:", "about:")):
                     await route.continue_()
                     return
-                if validate_allowed_url(req_url, allowed_hosts):
-                    await route.continue_()
-                else:
+                if not validate_allowed_url(req_url, allowed_hosts):
                     await route.abort("blockedbyclient")
+                    return
+                if request.readonly_mode and not is_readonly_request_allowed(route.request.method, req_url):
+                    method = (route.request.method or "POST").upper()
+                    path = urlparse(req_url).path or "/"
+                    entry = f"BLOCKED(read-only) {method} {path}"
+                    if len(readonly_blocked_requests) < 20:
+                        readonly_blocked_requests.append(entry)
+                    _record_deviation(f"Read-only guard blocked {method} {path}")
+                    await route.abort("blockedbyclient")
+                    return
+                await route.continue_()
 
             await context.route("**/*", _enforce_host_route)
             page = await context.new_page()
@@ -1167,6 +1199,8 @@ class PlaywrightBrowserAgent:
             for ev in recent_network
             if (not ev.ok or ev.method != "GET")
         ][-10:]
+        if readonly_blocked_requests:
+            network_summary = [*network_summary, *readonly_blocked_requests[-5:]][-12:]
 
         result = BrowserRunResult(
             run_id=run_id,
@@ -1217,15 +1251,17 @@ async def stream_parallel_suite(
     *,
     agent_factory: Callable[[], PlaywrightBrowserAgent],
     concurrency: int = 2,
+    sequential: bool = False,
+    stop_on_failure: bool = False,
     playbook: SitePlaybook | None = None,
     on_playbook_update: Callable[[list[str]], Awaitable[None]] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
-    """Run multiple browser test cases in parallel (`1..3` workers) and multiplex live SSE events."""
+    """Run browser test cases in parallel (`1..3` workers) or strictly sequentially."""
     req_list = list(requests)
     if not req_list:
         return
 
-    worker_count = max(1, min(int(concurrency), 3, len(req_list)))
+    worker_count = 1 if sequential else max(1, min(int(concurrency), 3, len(req_list)))
     slot_queue: asyncio.Queue[str] = asyncio.Queue()
     for idx in range(1, worker_count + 1):
         slot_queue.put_nowait(f"browser-runner-{idx}")
@@ -1233,7 +1269,7 @@ async def stream_parallel_suite(
     event_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
     playbook_lock = asyncio.Lock()
 
-    async def _run_one(req: BrowserRunRequest) -> None:
+    async def _run_one(req: BrowserRunRequest) -> str:
         worker_name = await slot_queue.get()
         updates: dict[str, Any] = {"worker_name": worker_name}
         if playbook is not None and not req.site_memory_notes:
@@ -1241,6 +1277,7 @@ async def stream_parallel_suite(
                 updates["site_memory_notes"] = playbook.snapshot_notes()
         assigned_req = req.model_copy(update=updates)
         model_tag = f"{assigned_req.model_pairing.provider}:{assigned_req.model_pairing.browser_model}"
+        outcome_seen = "agent_blocked"
         try:
             await event_queue.put(
                 {
@@ -1287,6 +1324,7 @@ async def stream_parallel_suite(
                     )
                 elif ev["event"] == "browser.completed":
                     d = ev["data"]
+                    outcome_seen = str(d.get("outcome") or "agent_blocked")
                     if playbook is not None:
                         parsed_res = BrowserRunResult.model_validate(d)
                         reusable = playbook.extract_reusable_notes(
@@ -1311,6 +1349,7 @@ async def stream_parallel_suite(
                         }
                     )
         except Exception as exc:  # noqa: BLE001
+            outcome_seen = "agent_blocked"
             fallback = BrowserRunResult(
                 run_id=f"run_{uuid.uuid4().hex[:10]}",
                 test_case_id=assigned_req.test_case_id,
@@ -1342,10 +1381,34 @@ async def stream_parallel_suite(
                 }
             )
             slot_queue.put_nowait(worker_name)
+        return outcome_seen
 
     async def _driver() -> None:
         try:
-            await asyncio.gather(*(_run_one(req) for req in req_list))
+            if sequential:
+                for idx, req in enumerate(req_list):
+                    outcome = await _run_one(req)
+                    if stop_on_failure and outcome != "test_passed":
+                        remaining = len(req_list) - idx - 1
+                        if remaining > 0:
+                            await event_queue.put(
+                                {
+                                    "event": "swarm.message",
+                                    "data": {
+                                        "sender": "browser-runner-1",
+                                        "recipient": "sit-board",
+                                        "kind": "warning",
+                                        "text": (
+                                            f"Sequential flow stopped after {req.test_id} ({outcome}); "
+                                            f"{remaining} remaining test(s) were not started."
+                                        ),
+                                        "timestamp": _now_iso(),
+                                    },
+                                }
+                            )
+                        break
+            else:
+                await asyncio.gather(*(_run_one(req) for req in req_list))
         finally:
             await event_queue.put(None)
 

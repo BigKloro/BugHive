@@ -22,6 +22,12 @@ from fastapi.responses import FileResponse, RedirectResponse, Response, Streamin
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
+from app.agents.flow_analyzer import (
+    FlowAnalysisResult,
+    FlowEstimate,
+    analyze_test_flows,
+    estimate_flow_analysis,
+)
 from app.agents.graph import stream_test_generation
 from app.agents.nodes import regenerate_single_test_case
 from app.agents.schemas import Severity, SpecNote
@@ -218,6 +224,7 @@ class TestCaseIn(BaseModel):
     id: str | None = None
     test_id: str | None = None
     dimension: str = "manual"
+    category: str = ""
     title: str = Field(..., min_length=1, max_length=300)
     severity: Severity = "high"
     persona: str = "standard_user"
@@ -285,7 +292,10 @@ class DbConnectionTestRequest(BaseModel):
 class ExecuteRequest(BaseModel):
     test_case_ids: list[str] | None = None
     concurrency: int = Field(default=2, ge=1, le=3)
+    execution_order: Literal["parallel", "sequential"] = "parallel"
+    stop_on_failure: bool = False
     headless: bool = True
+    readonly_mode: bool = False
     # Transient credentials & DB target: used for this request only, never persisted or echoed.
     login_username: str | None = None
     login_password: SecretStr | None = None
@@ -1125,6 +1135,7 @@ async def commit_imported_test_cases(
         update_fields: dict[str, Any] = {
             "spec_notes": updated_notes,
             "signoff": None,
+            "flow_analysis": None,
             "status": "planned",
         }
         if incoming_reqs:
@@ -1197,6 +1208,7 @@ async def generate_test_cases(
                             spec_notes=data.get("spec_notes", []),
                             swarm_events=events,
                             signoff=None,
+                            flow_analysis=None,
                             status="planned",
                         )
                         completed = True
@@ -1213,6 +1225,38 @@ async def generate_test_cases(
     return _sse_response(_stream())
 
 
+# ---------------------------------------------------------------- flow analyzer
+
+
+@app.get("/api/runs/{run_id}/flows/estimate", response_model=FlowEstimate)
+async def get_flow_estimate(run_id: str, db: DbDep) -> FlowEstimate:
+    run = await _require_run(db, run_id)
+    return estimate_flow_analysis(run)
+
+
+@app.post("/api/runs/{run_id}/flows/analyze", response_model=FlowAnalysisResult)
+async def run_flow_analysis(
+    run_id: str,
+    db: DbDep,
+    llm_factory: LlmFactoryDep,
+) -> FlowAnalysisResult:
+    run = await _require_run(db, run_id)
+    _require_idle(run)
+    approved = [tc for tc in run["test_cases"] if tc["approved"]]
+    if not approved:
+        raise HTTPException(status_code=400, detail="Approve at least one test case before analyzing flows.")
+    try:
+        result = await analyze_test_flows(run, llm_factory=llm_factory)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502, detail=f"AI flow analysis failed: {type(exc).__name__}: {exc}"
+        ) from exc
+    await db.update_run_fields(run_id, flow_analysis=result.model_dump(mode="json"))
+    return result
+
+
 # ---------------------------------------------------------------- execute (SSE)
 
 
@@ -1227,12 +1271,16 @@ async def execute_test_cases(
 ) -> StreamingResponse:
     run = await _require_run(db, run_id)
     _require_idle(run)
-    wanted = set(body.test_case_ids or [])
-    selected = [  # only approved cases count in the sign-off, so only they may run
-        tc
-        for tc in run["test_cases"]
-        if tc["approved"] and (body.test_case_ids is None or tc["id"] in wanted)
-    ]
+    approved_by_id = {str(tc["id"]): tc for tc in run["test_cases"] if tc["approved"]}
+    if body.test_case_ids is None:
+        selected = [tc for tc in run["test_cases"] if tc["approved"]]
+    else:
+        seen_ids: set[str] = set()
+        selected = []
+        for cid in body.test_case_ids:
+            if cid in approved_by_id and cid not in seen_ids:
+                seen_ids.add(cid)
+                selected.append(approved_by_id[cid])
     if not selected:
         raise HTTPException(status_code=400, detail="No test cases selected for execution.")
 
@@ -1240,6 +1288,8 @@ async def execute_test_cases(
     password = body.login_password.get_secret_value() if body.login_password else None
     cfg = get_settings()
     resolved_dsn, dsn_error = _resolve_db_dsn(body.db_dsn, body.db_profile, cfg)
+    is_sequential = body.execution_order == "sequential"
+    stop_early = is_sequential and body.stop_on_failure
 
     db_only_cases = [tc for tc in selected if (tc.get("execution_mode") or "ui") == "db_only"]
     ui_cases = [tc for tc in selected if (tc.get("execution_mode") or "ui") != "db_only"]
@@ -1251,6 +1301,7 @@ async def execute_test_cases(
             start_url=run["target_url"],
             extra_allowed_hosts=run["extra_allowed_hosts"],
             headless=body.headless,
+            readonly_mode=body.readonly_mode,
             model_pairing=pairing,
             login_username=body.login_username or None,
             login_password=password,
@@ -1280,6 +1331,7 @@ async def execute_test_cases(
         started_at: dict[str, str] = {}
         executed = 0
         finished = False
+        halted_by_failure = False
         try:
             for tc in db_only_cases:
                 tc_id = str(tc["id"])
@@ -1386,12 +1438,17 @@ async def execute_test_cases(
                 }
                 events.append(db_done_ev)
                 yield _sse(db_done_ev["event"], db_done_ev["data"])
+                if stop_early and result_data["outcome"] != "test_passed":
+                    halted_by_failure = True
+                    break
 
-            if requests:
+            if requests and not halted_by_failure:
                 suite = stream_parallel_suite(
                     requests,
                     agent_factory=lambda: agent_builder(run_artifacts_dir),
                     concurrency=effective_concurrency(pairing.provider, body.concurrency),
+                    sequential=is_sequential,
+                    stop_on_failure=stop_early,
                     playbook=playbook,
                     on_playbook_update=_persist_playbook if playbook is not None else None,
                 )

@@ -144,6 +144,7 @@ class BrowserRunRequest(BaseModel):
     extra_allowed_hosts: list[str] = Field(default_factory=list)
     max_steps: int = Field(default=15, ge=1, le=15)
     headless: bool = True
+    readonly_mode: bool = False
     save_screenshots: bool = True
     worker_name: str = "browser-runner-1"
     model_pairing: ModelPairingConfig = Field(default_factory=ModelPairingConfig)
@@ -160,6 +161,7 @@ class BrowserRunRequest(BaseModel):
         start_url: str,
         extra_allowed_hosts: list[str] | None = None,
         headless: bool = True,
+        readonly_mode: bool = False,
         max_steps: int = 15,
         worker_name: str = "browser-runner-1",
         model_pairing: ModelPairingConfig | None = None,
@@ -178,6 +180,7 @@ class BrowserRunRequest(BaseModel):
             extra_allowed_hosts=list(extra_allowed_hosts or []),
             max_steps=min(max_steps, 15),
             headless=headless,
+            readonly_mode=readonly_mode,
             worker_name=worker_name,
             model_pairing=model_pairing or ModelPairingConfig(),
             login_username=login_username,

@@ -27,8 +27,8 @@ from app.db_verify import (
 from app.rag.schemas import RequirementSpec
 
 MAX_FILE_BYTES = 15 * 1024 * 1024
-MAX_SCANNED_ROWS = 2000
-MAX_PARSED_CASES = 200
+MAX_SCANNED_ROWS = 5000
+MAX_PARSED_CASES = 1000
 MAX_SCANNED_COLS = 100
 _HEADER_SCAN_LIMIT = 15
 _MIN_HEADER_MATCHES = 2
@@ -518,6 +518,7 @@ class ImportPreviewCase(BaseModel):
     row_number: int
     test_id: str
     dimension: str
+    category: str = ""
     title: str
     severity: Severity
     persona: str
@@ -526,6 +527,7 @@ class ImportPreviewCase(BaseModel):
     expected_observable_assertion: str = ""
     source_req_ids: list[str] = Field(default_factory=list)
     approved: bool = True
+    imported_status: str = ""
     review_note: str = ""
     execution_mode: ExecutionMode = "ui"
     db_checks: list[DbCheckSpec] = Field(default_factory=list)
@@ -1047,6 +1049,110 @@ def _normalize_dimension(primary: str, pos_neg_hint: str = "") -> str:
     return "imported"
 
 
+_DIMENSION_ONLY_TOKENS: frozenset[str] = frozenset(
+    {
+        "happy path",
+        "edge boundary",
+        "negative auth",
+        "positive",
+        "negative",
+        "positif",
+        "negatif",
+        "pos",
+        "neg",
+        "manual",
+        "imported",
+    }
+)
+
+
+def _normalize_category(raw_type: str) -> str:
+    """Preserve meaningful test category/type labels (e.g. Functional, Integration, Security)."""
+    cleaned = re.sub(r"\s+", " ", (raw_type or "").strip())
+    if not cleaned:
+        return ""
+    norm = _normalize_header(cleaned)
+    if not norm or norm in _DIMENSION_ONLY_TOKENS:
+        return ""
+    return cleaned[:60]
+
+
+def _normalize_imported_status(raw_status: str) -> str:
+    """Normalize common spreadsheet execution status labels for import filtering."""
+    cleaned = re.sub(r"\s+", " ", (raw_status or "").strip())
+    if not cleaned:
+        return ""
+    norm = _normalize_header(cleaned)
+    if norm in {"passed", "pass", "ok", "lulus", "berhasil"}:
+        return "Passed"
+    if norm in {"failed", "fail", "gagal", "bug", "defect"}:
+        return "Failed"
+    if norm in {"not tested", "not run", "untested", "pending", "todo", "to do", "belum diuji"}:
+        return "Not Tested"
+    if norm in {"blocked", "block", "terblokir"}:
+        return "Blocked"
+    if not _normalize_approved(cleaned):
+        return "Drop"
+    return cleaned[:40]
+
+
+def _token_in_text(token: str, text: str) -> bool:
+    if not token or not text:
+        return False
+    return bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(token)}(?![A-Za-z0-9])", text, re.IGNORECASE))
+
+
+def _resolve_canonical_story_ids(
+    *,
+    tc_req_id: str | None,
+    active_req_id: str | None,
+    active_div_title: str,
+    ref_req_ids: list[str],
+    rtm_requirements: dict[str, str],
+) -> list[str]:
+    """Deduplicate story ID aliases (e.g. RTM Req No + Jira Key + PRD US ID in the same story)."""
+    canonical: str | None = None
+    canonical_title = ""
+
+    if tc_req_id and tc_req_id in rtm_requirements:
+        canonical = tc_req_id
+        canonical_title = rtm_requirements[tc_req_id]
+    elif active_req_id:
+        for rtm_id, rtm_title in rtm_requirements.items():
+            if rtm_id.lower() == active_req_id.lower() or _token_in_text(active_req_id, rtm_title):
+                canonical = rtm_id
+                canonical_title = rtm_title
+                break
+
+    ordered: list[str] = []
+    if canonical:
+        ordered.append(canonical)
+        for cand in [active_req_id, tc_req_id, *ref_req_ids]:
+            if not cand or cand.lower() == canonical.lower():
+                continue
+            if _token_in_text(cand, canonical_title):
+                continue
+            ordered.append(cand)
+        return _dedupe_str_list(ordered)
+
+    # No matching RTM entry: prefer active section divider if its title already names a ref ID.
+    if active_req_id:
+        ordered.append(active_req_id)
+        for cand in [tc_req_id, *ref_req_ids]:
+            if not cand or cand.lower() == active_req_id.lower():
+                continue
+            if active_div_title and _token_in_text(cand, active_div_title):
+                continue
+            ordered.append(cand)
+        return _dedupe_str_list(ordered)
+
+    # Fallback: reference IDs + TC ID prefix.
+    candidates = [*ref_req_ids]
+    if tc_req_id:
+        candidates.append(tc_req_id)
+    return _dedupe_str_list(candidates)
+
+
 def _normalize_approved(raw_status: str) -> bool:
     norm = _normalize_header(raw_status)
     if not norm:
@@ -1510,6 +1616,7 @@ def parse_spreadsheet(
     raw_cases: list[dict[str, Any]] = []
     req_titles: dict[str, str] = dict(rtm_requirements)
     active_req_id: str | None = None
+    active_div_title: str = ""
     cases_truncated = False
     password_detected = False
     can_continue = col_idx["test_id"] is not None or col_idx["title"] is not None
@@ -1550,9 +1657,15 @@ def parse_spreadsheet(
         )
         if is_divider:
             active_req_id = div_req_id
+            active_div_title = div_title or ""
             allow_continuation = False
             if div_req_id:
-                req_titles.setdefault(div_req_id, div_title or div_req_id)
+                aliased_in_rtm = any(
+                    rtm_id.lower() == div_req_id.lower() or _token_in_text(div_req_id, rtm_title)
+                    for rtm_id, rtm_title in rtm_requirements.items()
+                )
+                if not aliased_in_rtm:
+                    req_titles.setdefault(div_req_id, div_title or div_req_id)
             continue
 
         own_tc_id = _get_own_val(row, row_num, col_idx["test_id"])
@@ -1625,13 +1738,15 @@ def parse_spreadsheet(
 
         steps_clean = _strip_duplicate_precondition(steps_raw, precond_raw)
 
-        req_ids = _extract_req_ids_from_reference(ref_raw)
-        if active_req_id:
-            req_ids.append(active_req_id)
+        ref_req_ids = _extract_req_ids_from_reference(ref_raw)
         tc_req_id = _extract_req_id_from_tc_id(tc_id_raw)
-        if tc_req_id:
-            req_ids.append(tc_req_id)
-        req_ids = _dedupe_str_list(req_ids)
+        req_ids = _resolve_canonical_story_ids(
+            tc_req_id=tc_req_id,
+            active_req_id=active_req_id,
+            active_div_title=active_div_title,
+            ref_req_ids=ref_req_ids,
+            rtm_requirements=rtm_requirements,
+        )
 
         if not password_detected and _has_password_literal(
             [title_raw, precond_raw, steps_raw, expected_raw, note_raw, persona_raw, api_check_raw]
@@ -1653,9 +1768,15 @@ def parse_spreadsheet(
                     if dim_overridden and effective_mapping["dimension"] is None
                     else _normalize_dimension(dim_raw, pos_neg_raw)
                 ),
+                "category": (
+                    ""
+                    if dim_overridden and effective_mapping["dimension"] is None
+                    else _normalize_category(dim_raw)
+                ),
                 "persona": persona_raw or resolved_persona,
                 "source_req_ids": req_ids,
                 "approved": _normalize_approved(status_raw),
+                "imported_status": _normalize_imported_status(status_raw),
                 "review_note": note_raw,
                 "execution_mode_raw": exec_mode_raw,
                 "db_query": db_query_raw,
@@ -1779,6 +1900,7 @@ def parse_spreadsheet(
                 row_number=item["row_number"],
                 test_id=final_id,
                 dimension=item["dimension"],
+                category=item["category"],
                 title=title,
                 severity=item["severity"],
                 persona=item["persona"],
@@ -1787,6 +1909,7 @@ def parse_spreadsheet(
                 expected_observable_assertion=expected,
                 source_req_ids=item["source_req_ids"],
                 approved=approved,
+                imported_status=item["imported_status"],
                 review_note=item["review_note"],
                 execution_mode=exec_mode,
                 db_checks=db_checks,

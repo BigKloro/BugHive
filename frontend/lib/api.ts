@@ -6,6 +6,8 @@ import type {
   DriveImportPreviewRequest,
   ExecuteRequest,
   ExportMeta,
+  FlowAnalysisResult,
+  FlowEstimate,
   GoogleSheetsExportResponse,
   HealthResponse,
   ImportCommitRequest,
@@ -209,6 +211,8 @@ export const api = {
     request<Run>("PUT", `/api/runs/${id}/test-cases`, { test_cases: testCases }),
   regenerateTestCase: (runId: string, caseId: string, instruction: string) =>
     request<Run>("POST", `/api/runs/${runId}/test-cases/${caseId}/regenerate`, { instruction }),
+  flowEstimate: (runId: string) => request<FlowEstimate>("GET", `/api/runs/${runId}/flows/estimate`),
+  analyzeFlows: (runId: string) => request<FlowAnalysisResult>("POST", `/api/runs/${runId}/flows/analyze`),
   signoff: (id: string) => request<SignOffReport>("POST", `/api/runs/${id}/signoff`),
 
   exportSheet: (runId: string, body: Partial<ExportMeta> & { format: "xlsx" | "csv" }) =>

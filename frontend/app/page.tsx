@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type {
   CreateRunRequest,
   ExecuteRequest,
+  FlowAnalysisResult,
   HealthResponse,
   ProviderCatalog,
   Run,
@@ -589,6 +590,9 @@ export default function Workspace() {
           planIds={mineLive?.plan ?? []}
           initialTest={route?.page === "run" ? route.test : null}
           {...errorProps}
+          onFlowAnalyzed={(analysis: FlowAnalysisResult) =>
+            setRun((prev) => (prev && prev.id === current.id ? { ...prev, flow_analysis: analysis } : prev))
+          }
           onExecute={(req) => execute(current, req)}
           onStop={() => live?.ctrl.abort()}
           onContinue={() => go(`#/run/${current.id}/5`)}

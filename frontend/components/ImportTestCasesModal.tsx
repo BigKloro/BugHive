@@ -96,6 +96,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
 
   const [preview, setPreview] = useState<ImportPreviewResponse | null>(null);
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
+  const [uncheckPassed, setUncheckPassed] = useState(false);
   const [mappingDraft, setMappingDraft] = useState<Record<ImportField, string>>(() => {
     const empty = {} as Record<ImportField, string>;
     for (const [field] of MAPPING_FIELDS) empty[field] = "";
@@ -149,6 +150,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
   const applyPreview = (res: ImportPreviewResponse) => {
     setPreview(res);
     setSelected(initialSelection(res));
+    setUncheckPassed(false);
     setMappingDraft(mappingFromPreview(res));
   };
 
@@ -295,8 +297,27 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
         return acc;
       }, [])
     : [];
+  const passedIndices = preview
+    ? preview.test_cases.reduce<number[]>((acc, tc, idx) => {
+        if (tc.valid && tc.imported_status === "Passed") acc.push(idx);
+        return acc;
+      }, [])
+    : [];
   const selectedCount = validIndices.filter((idx) => selected.has(idx)).length;
   const allValidSelected = validIndices.length > 0 && selectedCount === validIndices.length;
+
+  const toggleUncheckPassed = (checked: boolean) => {
+    setUncheckPassed(checked);
+    if (!preview) return;
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const idx of passedIndices) {
+        if (checked) next.delete(idx);
+        else if (preview.test_cases[idx]?.approved) next.add(idx);
+      }
+      return next;
+    });
+  };
   const selectedNeedDb = preview
     ? preview.test_cases.some(
         (tc, idx) =>
@@ -328,6 +349,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
       .map((tc) => ({
         test_id: tc.test_id || undefined,
         dimension: tc.dimension || "imported",
+        category: tc.category ?? "",
         title: tc.title.trim().slice(0, 300),
         severity: tc.severity,
         persona: tc.persona.trim() || run.persona || "standard_user",
@@ -800,6 +822,25 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                   </div>
                 </details>
 
+                {passedIndices.length > 0 && (
+                  <div className="import-source-bar">
+                    <label className="flex cursor-pointer items-center gap-2.5 text-[13.5px] text-ink">
+                      <input
+                        type="checkbox"
+                        checked={uncheckPassed}
+                        disabled={committing !== null}
+                        onChange={(e) => toggleUncheckPassed(e.target.checked)}
+                      />
+                      <span>
+                        Uncheck test cases already marked <b>Passed</b> in spreadsheet ({passedIndices.length})
+                      </span>
+                    </label>
+                    <span className="text-[12.5px] text-mute">
+                      Sign-Off verdicts always use real BugHive executions.
+                    </span>
+                  </div>
+                )}
+
                 <div className="import-table-wrap overflow-x-auto">
                   {preview.test_cases.length === 0 ? (
                     <div className="empty border-0 px-3 py-6">
@@ -850,6 +891,10 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                               <td className="min-w-40">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="font-medium text-ink">{tc.title || "(Untitled)"}</span>
+                                  {tc.category && <span className="tag">{tc.category}</span>}
+                                  {tc.imported_status && (
+                                    <span className="tag">Sheet: {tc.imported_status}</span>
+                                  )}
                                   {tcMode !== "ui" && (
                                     <Pill tone="acc">
                                       {tcMode === "db_only" ? "DB Only" : "UI + DB"}

@@ -172,6 +172,7 @@ export interface TestCase {
   id: string;
   test_id: string;
   dimension: Dimension;
+  category?: string;
   title: string;
   severity: Severity;
   persona: string;
@@ -366,10 +367,56 @@ export type ImportField =
   | "db_expected"
   | "api_check";
 
+export type AutomabilityTag = "ui_ready" | "needs_db" | "multi_role" | "manual_review";
+
+export interface CaseTriageItem {
+  test_case_id: string;
+  test_id: string;
+  automability: AutomabilityTag;
+  reason: string;
+}
+
+export interface TestFlow {
+  id: string;
+  name: string;
+  description: string;
+  recommended_order: number;
+  test_case_ids: string[];
+  test_ids: string[];
+  dependency_notes: string;
+  automability_counts: Record<string, number>;
+}
+
+export interface FlowAnalysisResult {
+  fingerprint: string;
+  provider: string;
+  model: string;
+  analyzed_at: string;
+  estimated_calls: number;
+  chunk_count: number;
+  summary: string;
+  flows: TestFlow[];
+  case_triage: Record<string, CaseTriageItem>;
+}
+
+export interface FlowEstimate {
+  approved_count: number;
+  chunk_count: number;
+  estimated_calls: number;
+  estimated_prompt_chars: number;
+  provider: ProviderId;
+  model: string;
+  fingerprint: string;
+  has_cached: boolean;
+  is_stale: boolean;
+  disclaimer: string;
+}
+
 export interface ImportPreviewCase {
   row_number: number;
   test_id: string;
   dimension: Dimension;
+  category?: string;
   title: string;
   severity: Severity;
   persona: string;
@@ -378,6 +425,7 @@ export interface ImportPreviewCase {
   expected_observable_assertion: string;
   source_req_ids: string[];
   approved: boolean;
+  imported_status?: string;
   review_note: string;
   execution_mode?: ExecutionMode;
   db_checks?: DbCheckSpec[];
@@ -439,6 +487,7 @@ export interface Run {
   spec_notes: SpecNote[];
   swarm_events: StreamEvent[];
   signoff: SignOffReport | null;
+  flow_analysis?: FlowAnalysisResult | null;
   test_cases: TestCase[];
   executions: Execution[];
   created_at: string;
@@ -463,7 +512,10 @@ export type RunUpdate = Partial<CreateRunRequest>;
 export interface ExecuteRequest {
   test_case_ids?: string[];
   concurrency: 1 | 2 | 3;
+  execution_order?: "parallel" | "sequential";
+  stop_on_failure?: boolean;
   headless: boolean;
+  readonly_mode?: boolean;
   login_username?: string;
   login_password?: string;
   db_profile?: string;
