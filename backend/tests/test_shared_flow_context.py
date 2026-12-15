@@ -99,3 +99,13 @@ def test_execute_sequential_keeps_order_and_feeds_db_checks(
     assert done[1]["outcome"] == "test_passed", done[1]["evidence_summary"]
     tc03 = next(r for r in FakeAgent.seen if r.test_id == "TC-03")
     assert tc03.upstream_context == {"record_id": "1"}
+
+    # Persisted: captured_vars survive reload, and a rerun of TC-03 alone still gets TC-01's value.
+    executions = {e["test_id"]: e for e in client.get(f"/api/runs/{rid}").json()["executions"]}
+    assert executions["TC-01"]["captured_vars"] == {"record_id": "1"}
+    FakeAgent.seen.clear()
+    rerun = client.post(f"/api/runs/{rid}/execute", json={
+        "execution_order": "sequential", "test_case_ids": [ids["TC-03"]],
+    })
+    assert rerun.status_code == 200
+    assert FakeAgent.seen[0].upstream_context == {"record_id": "1"}

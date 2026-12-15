@@ -34,7 +34,7 @@ from app.agents.schemas import Severity, SpecNote
 from app.api_verify import run_api_checks
 from app.browser.agent import PlaywrightBrowserAgent, stream_parallel_suite
 from app.browser.api_logs import ApiCheckSpec, evaluate_api_checks
-from app.browser.guardrails import allowed_hosts_for_url, origin_for_url
+from app.browser.guardrails import allowed_hosts_for_url, origin_for_url, sanitize_captured_vars
 from app.browser.playbook import SitePlaybook
 from app.browser.schemas import BrowserRunRequest, BrowserRunResult, RoleCredential
 from app.core.cli_llm import create_cli_model
@@ -1477,6 +1477,15 @@ async def execute_test_cases(
                 segments.append((is_ui, [item]))
     else:
         segments = [(False, db_only_cases), (True, requests)]
+    # Rerun of a downstream case: start from values captured earlier by cases not being re-run.
+    seed_ctx: dict[str, str] = {}
+    if is_sequential:
+        selected_ids = {str(tc["id"]) for tc in selected}
+        ex_by_case = {str(ex["test_case_id"]): ex for ex in run.get("executions") or []}
+        for tc in run["test_cases"]:
+            ex = ex_by_case.get(str(tc["id"]))
+            if ex and str(tc["id"]) not in selected_ids:
+                seed_ctx.update(sanitize_captured_vars(ex.get("captured_vars")))
     previous_status = run["status"]
     await db.clear_executions(run_id, [tc["id"] for tc in selected])
     await db.update_run_fields(run_id, status="executing")
@@ -1501,7 +1510,7 @@ async def execute_test_cases(
         executed = 0
         finished = False
         halted_by_failure = False
-        shared_ctx: dict[str, str] = {}  # sequential flow context (sanitized captured_vars)
+        shared_ctx: dict[str, str] = dict(seed_ctx)  # sequential flow context (sanitized captured_vars)
         try:
             for seg_is_ui, seg_items in segments:
                 if halted_by_failure:
