@@ -597,7 +597,12 @@ def local_api_server() -> Iterator[str]:
                 return
             self._send_json(404, {"error": "not_found"})
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), ApiFixtureHandler)
+    class _BurstServer(ThreadingHTTPServer):
+        # Default listen backlog is 5: on Windows the 59-request burst gets connections reset,
+        # so some responses never reach Playwright and the cap test drops entries.
+        request_queue_size = 128
+
+    server = _BurstServer(("127.0.0.1", 0), ApiFixtureHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield f"http://127.0.0.1:{server.server_port}/app"

@@ -354,7 +354,7 @@ export default function Hive({ roster, timeline, runTitle }: { roster: AgentCard
         )}
       </p>
 
-      <div className="overflow-x-auto">
+      <div className="relative overflow-x-auto">
         <svg ref={svgRef} viewBox="-385 -268 770 536" className="hive-svg" role="img" aria-label="Agent hive: bees grouped by status">
           {HIVES.map((h) => {
             const c = layout.counts[h.key];
