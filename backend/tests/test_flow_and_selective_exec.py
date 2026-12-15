@@ -24,7 +24,7 @@ from app.agents.flow_analyzer import (
 from app.browser.agent import is_readonly_request_allowed
 from app.browser.schemas import BrowserRunRequest, BrowserRunResult
 from app.core.db import SitDatabase
-from app.main import app, get_agent_builder, get_db, get_llm_factory
+from app.main import _FLOW_ANALYSIS_RUNS, app, get_agent_builder, get_db, get_llm_factory
 from app.signoff.import_sheet import MAX_PARSED_CASES, parse_spreadsheet
 
 
@@ -397,9 +397,17 @@ def test_api_flow_endpoints_and_sequential_stop_on_failure(tmp_path: Path) -> No
             assert est["has_cached"] is False
             assert est["is_stale"] is False
 
+            # 2a. A second click while an analysis is in flight is refused (no duplicate LLM spend)
+            _FLOW_ANALYSIS_RUNS.add(run_id)
+            try:
+                assert client.post(f"/api/runs/{run_id}/flows/analyze").status_code == 409
+            finally:
+                _FLOW_ANALYSIS_RUNS.discard(run_id)
+
             # 2. Run opt-in AI Flow analysis
             an_resp = client.post(f"/api/runs/{run_id}/flows/analyze")
             assert an_resp.status_code == 200
+            assert run_id not in _FLOW_ANALYSIS_RUNS  # lock released
             an = an_resp.json()
             assert len(an["flows"]) == 1
             assert an["flows"][0]["test_ids"] == ["TC-03", "TC-01", "TC-02"]

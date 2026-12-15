@@ -102,6 +102,8 @@ from app.signoff.import_sheet import (
 
 _SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _BUSY_STATUSES = {"generating", "executing"}
+# ponytail: in-process lock (backend runs as one uvicorn process); move to a DB status if it scales out.
+_FLOW_ANALYSIS_RUNS: set[str] = set()
 _GOOGLE_OAUTH_STATES: dict[str, float] = {}
 _OAUTH_STATE_TTL_SECONDS = 900.0
 _DRIVE_PREVIEW_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
@@ -1380,15 +1382,20 @@ async def run_flow_analysis(
     approved = [tc for tc in run["test_cases"] if tc["approved"]]
     if not approved:
         raise HTTPException(status_code=400, detail="Approve at least one test case before analyzing flows.")
+    if run_id in _FLOW_ANALYSIS_RUNS:  # no await between check and add: atomic on the event loop
+        raise HTTPException(status_code=409, detail="AI flow analysis is already running for this run.")
+    _FLOW_ANALYSIS_RUNS.add(run_id)
     try:
         result = await analyze_test_flows(run, llm_factory=llm_factory)
+        await db.update_run_fields(run_id, flow_analysis=result.model_dump(mode="json"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=502, detail=f"AI flow analysis failed: {type(exc).__name__}: {exc}"
         ) from exc
-    await db.update_run_fields(run_id, flow_analysis=result.model_dump(mode="json"))
+    finally:
+        _FLOW_ANALYSIS_RUNS.discard(run_id)
     return result
 
 
