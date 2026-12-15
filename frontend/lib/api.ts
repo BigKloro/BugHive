@@ -1,9 +1,13 @@
 import type {
   CreateRunRequest,
+  DriveFilesResponse,
+  DriveImportPreviewRequest,
   ExecuteRequest,
   ExportMeta,
   GoogleSheetsExportResponse,
   HealthResponse,
+  ImportCommitRequest,
+  ImportPreviewResponse,
   IngestDemoResponse,
   JiraIssueResponse,
   PdfImportResponse,
@@ -88,6 +92,17 @@ async function requestBlob(path: string, body: unknown, fallbackFilename: string
   return { blob, filename };
 }
 
+async function requestGetBlob(path: string, fallbackFilename: string): Promise<{ blob: Blob; filename: string }> {
+  const res = await fetch(API_BASE + path, {
+    method: "GET",
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(await errorDetail(res));
+  const blob = await res.blob();
+  const filename = filenameFromContentDisposition(res.headers.get("Content-Disposition"), fallbackFilename);
+  return { blob, filename };
+}
+
 async function uploadFile<T>(path: string, file: File): Promise<T> {
   const form = new FormData();
   form.append("file", file);
@@ -98,6 +113,24 @@ async function uploadFile<T>(path: string, file: File): Promise<T> {
   });
   if (!res.ok) throw new Error(await errorDetail(res));
   return (await res.json()) as T;
+}
+
+async function uploadImportFile(
+  runId: string,
+  file: File,
+  opts?: { sheet_name?: string | null; column_mapping?: Record<string, string | null> | null },
+): Promise<ImportPreviewResponse> {
+  const form = new FormData();
+  form.append("file", file);
+  if (opts?.sheet_name) form.append("sheet_name", opts.sheet_name);
+  if (opts?.column_mapping) form.append("column_mapping", JSON.stringify(opts.column_mapping));
+  const res = await fetch(`${API_BASE}/api/runs/${runId}/test-cases/import/preview-file`, {
+    method: "POST",
+    cache: "no-store",
+    body: form,
+  });
+  if (!res.ok) throw new Error(await errorDetail(res));
+  return (await res.json()) as ImportPreviewResponse;
 }
 
 /** POST a JSON body and read the `text/event-stream` response frame by frame. */
@@ -185,8 +218,25 @@ export const api = {
   exportEvidenceDoc: (runId: string, body: Partial<ExportMeta> & { format: "docx" | "pdf"; screenshot_mode: "all" | "key" }) =>
     requestBlob(`/api/runs/${runId}/export/evidence`, body, `sit-evidence.${body.format}`),
 
+  downloadImportTemplate: () =>
+    requestGetBlob("/api/test-cases/import-template", "bughive-test-cases-template.xlsx"),
+  previewImportFile: (
+    runId: string,
+    file: File,
+    opts?: { sheet_name?: string | null; column_mapping?: Record<string, string | null> | null },
+  ) => uploadImportFile(runId, file, opts),
+  previewImportGoogleDrive: (runId: string, body: DriveImportPreviewRequest) =>
+    request<ImportPreviewResponse>("POST", `/api/runs/${runId}/test-cases/import/preview-google-drive`, body),
+  commitImportTestCases: (runId: string, body: ImportCommitRequest) =>
+    request<Run>("POST", `/api/runs/${runId}/test-cases/import/commit`, body),
+
   googleAuthUrl: () => request<{ url: string }>("GET", "/api/google/auth-url"),
   googleDisconnect: () => request<{ disconnected: boolean }>("POST", "/api/google/disconnect"),
+  listGoogleDriveFiles: (q = "", limit = 25) =>
+    request<DriveFilesResponse>(
+      "GET",
+      `/api/google/drive/files?q=${encodeURIComponent(q)}&limit=${encodeURIComponent(String(limit))}`,
+    ),
 
   siteMemory: (origin?: string) =>
     request<SiteMemoryResponse>("GET", origin ? `/api/site-memory?origin=${encodeURIComponent(origin)}` : "/api/site-memory"),

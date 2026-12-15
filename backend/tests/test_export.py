@@ -17,11 +17,14 @@ from openpyxl import load_workbook
 from app.core.config import Settings
 from app.signoff.export_sheet import export_csv, export_xlsx
 from app.signoff.google_sheets import (
+    GOOGLE_DRIVE_FILE_SCOPE,
+    GOOGLE_SCOPES,
     GoogleSheetsError,
     build_oauth_url,
     complete_oauth_callback,
     disconnect_google,
     google_status,
+    list_drive_spreadsheets,
     upload_xlsx_as_google_sheet,
 )
 
@@ -311,7 +314,12 @@ def test_google_sheets_status_oauth_and_upload(
         google_service_account_file="",
         google_token_path=str(token_path),
     )
-    assert google_status(cfg_none) == {"configured": False, "connected": False, "mode": None}
+    assert google_status(cfg_none) == {
+        "configured": False,
+        "connected": False,
+        "mode": None,
+        "can_import": False,
+    }
     with pytest.raises(GoogleSheetsError) as exc501:
         build_oauth_url(cfg_none)
     assert exc501.value.status_code == 501
@@ -326,22 +334,35 @@ def test_google_sheets_status_oauth_and_upload(
         google_drive_folder_id="folder_123",
         google_token_path=str(token_path),
     )
-    assert google_status(cfg_oauth) == {"configured": True, "connected": False, "mode": "oauth"}
+    assert google_status(cfg_oauth) == {
+        "configured": True,
+        "connected": False,
+        "mode": "oauth",
+        "can_import": False,
+    }
     with pytest.raises(GoogleSheetsError) as up401:
         upload_xlsx_as_google_sheet(b"PK", title="Test", settings=cfg_oauth)
     assert up401.value.status_code == 401
 
     fake_creds = SimpleNamespace(
-        to_json=lambda: json.dumps({"token": "tok_1", "refresh_token": "ref_1"}),
+        to_json=lambda: json.dumps(
+            {"token": "tok_1", "refresh_token": "ref_1", "scopes": GOOGLE_SCOPES}
+        ),
         valid=True,
         expired=False,
         refresh_token="ref_1",
         token="tok_1",
+        scopes=GOOGLE_SCOPES,
     )
     fake_flow = MagicMock()
-    fake_flow.authorization_url.return_value = ("https://accounts.google.com/o/oauth2/auth?state=st1", "st1")
+    fake_flow.authorization_url.return_value = (
+        "https://accounts.google.com/o/oauth2/auth?state=st1",
+        "st1",
+    )
     fake_flow.credentials = fake_creds
-    monkeypatch.setattr("app.signoff.google_sheets.Flow.from_client_secrets_file", lambda *a, **k: fake_flow)
+    monkeypatch.setattr(
+        "app.signoff.google_sheets.Flow.from_client_secrets_file", lambda *a, **k: fake_flow
+    )
 
     url, state = build_oauth_url(cfg_oauth)
     assert state == "st1" and url.startswith("https://")
@@ -352,7 +373,12 @@ def test_google_sheets_status_oauth_and_upload(
 
     complete_oauth_callback("code1", "st1", expected_state="st1", settings=cfg_oauth)
     assert token_path.is_file()
-    assert google_status(cfg_oauth) == {"configured": True, "connected": True, "mode": "oauth"}
+    assert google_status(cfg_oauth) == {
+        "configured": True,
+        "connected": True,
+        "mode": "oauth",
+        "can_import": True,
+    }
 
     monkeypatch.setattr(
         "app.signoff.google_sheets.Credentials.from_authorized_user_file",
@@ -376,7 +402,13 @@ def test_google_sheets_status_oauth_and_upload(
 
     def _fake_urlopen(req: urllib.request.Request, timeout: int = 30) -> _FakeResp:
         seen_requests.append(req)
-        return _FakeResp({"id": "sheet_99", "webViewLink": "https://docs.google.com/spreadsheets/d/sheet_99", "name": "Demo Sheet"})
+        return _FakeResp(
+            {
+                "id": "sheet_99",
+                "webViewLink": "https://docs.google.com/spreadsheets/d/sheet_99",
+                "name": "Demo Sheet",
+            }
+        )
 
     monkeypatch.setattr("app.signoff.google_sheets.urllib.request.urlopen", _fake_urlopen)
     out = upload_xlsx_as_google_sheet(b"PK_XLSX", title="Demo Sheet", settings=cfg_oauth)
@@ -400,6 +432,69 @@ def test_google_sheets_status_oauth_and_upload(
     disconnect_google(cfg_oauth)
     assert not token_path.exists()
     assert google_status(cfg_oauth)["connected"] is False
+    assert google_status(cfg_oauth)["can_import"] is False
+
+
+def test_google_legacy_drive_file_only_token(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secrets_file = tmp_path / "client_secret.json"
+    secrets_file.write_text('{"installed":{"client_id":"cid"}}', encoding="utf-8")
+    token_path = tmp_path / "legacy_token.json"
+    token_path.write_text(
+        json.dumps(
+            {
+                "token": "legacy_tok",
+                "refresh_token": "legacy_ref",
+                "scopes": [GOOGLE_DRIVE_FILE_SCOPE],
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        google_oauth_client_secrets=str(secrets_file),
+        google_token_path=str(token_path),
+    )
+    assert google_status(cfg) == {
+        "configured": True,
+        "connected": True,
+        "mode": "oauth",
+        "can_import": False,
+    }
+
+    legacy_creds = SimpleNamespace(
+        valid=True,
+        expired=False,
+        refresh_token="legacy_ref",
+        token="legacy_tok",
+        scopes=[GOOGLE_DRIVE_FILE_SCOPE],
+    )
+    monkeypatch.setattr(
+        "app.signoff.google_sheets.Credentials.from_authorized_user_file",
+        lambda *a, **k: legacy_creds,
+    )
+
+    class _Resp:
+        def read(self) -> bytes:
+            return b'{"id":"legacy_sheet_1"}'
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "app.signoff.google_sheets.urllib.request.urlopen", lambda *_a, **_k: _Resp()
+    )
+    uploaded = upload_xlsx_as_google_sheet(b"PK", title="Legacy Upload", settings=cfg)
+    assert uploaded["spreadsheet_id"] == "legacy_sheet_1"
+
+    with pytest.raises(GoogleSheetsError) as exc403:
+        list_drive_spreadsheets(settings=cfg)
+    assert exc403.value.status_code == 403
+    assert exc403.value.code == "google_scope_missing"
 
 
 def test_google_sheets_service_account_mode(
@@ -409,7 +504,12 @@ def test_google_sheets_service_account_mode(
     sa_file = tmp_path / "sa.json"
     sa_file.write_text('{"type":"service_account"}', encoding="utf-8")
     cfg = Settings(google_service_account_file=str(sa_file))
-    assert google_status(cfg) == {"configured": True, "connected": True, "mode": "service_account"}
+    assert google_status(cfg) == {
+        "configured": True,
+        "connected": True,
+        "mode": "service_account",
+        "can_import": True,
+    }
 
     fake_sa_creds = SimpleNamespace(valid=True, token="sa_tok", refresh=lambda _r: None)
     monkeypatch.setattr(
