@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS test_executions (
     db_check_results_json TEXT NOT NULL DEFAULT '[]',
     api_logs_json TEXT NOT NULL DEFAULT '[]',
     api_check_results_json TEXT NOT NULL DEFAULT '[]',
+    captured_vars_json TEXT NOT NULL DEFAULT '{}',
     started_at TEXT NOT NULL,
     completed_at TEXT,
     FOREIGN KEY(run_id) REFERENCES sit_runs(id) ON DELETE CASCADE
@@ -167,6 +168,11 @@ class SitDatabase:
                 await db.execute(
                     "ALTER TABLE test_executions "
                     "ADD COLUMN api_check_results_json TEXT NOT NULL DEFAULT '[]';"
+                )
+            if "captured_vars_json" not in ex_cols:
+                await db.execute(
+                    "ALTER TABLE test_executions "
+                    "ADD COLUMN captured_vars_json TEXT NOT NULL DEFAULT '{}';"
                 )
             await db.commit()
 
@@ -405,8 +411,8 @@ class SitDatabase:
                     evidence_summary, console_errors_json, trajectory_json,
                     final_screenshot_path, deviation_notes_json, network_summary_json,
                     blocker_action_needed, db_check_results_json, api_logs_json,
-                    api_check_results_json, started_at, completed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    api_check_results_json, captured_vars_json, started_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     exec_id,
@@ -429,6 +435,7 @@ class SitDatabase:
                     json.dumps(execution.get("db_check_results") or []),
                     json.dumps(execution.get("api_logs") or []),
                     json.dumps(execution.get("api_check_results") or []),
+                    json.dumps(execution.get("captured_vars") or {}),
                     execution.get("started_at") or _now_iso(),
                     execution.get("completed_at") or _now_iso(),
                 ),
@@ -528,6 +535,7 @@ class SitDatabase:
                             if e["api_check_results_json"]
                             else []
                         ),
+                        "captured_vars": json.loads(e["captured_vars_json"] or "{}"),
                         "started_at": e["started_at"],
                         "completed_at": e["completed_at"],
                     }
