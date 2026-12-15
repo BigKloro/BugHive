@@ -29,6 +29,13 @@ def test_auth_allowance_is_last_segment_only() -> None:
         assert not ok("POST", H + path), path
 
 
+def test_query_method_and_cloudflare_challenge_allowed() -> None:
+    # Seen on a real SPA (Toolshop): product search uses the HTTP QUERY method behind Cloudflare.
+    assert ok("QUERY", H + "/products/search")
+    assert ok("POST", H + "/cdn-cgi/challenge-platform/h/b/jsd/oneshot/abc/0.1:2:xyz/def")
+    assert not ok("POST", H + "/api/cdn-cgi/orders")
+
+
 def test_graphql_queries_pass_writes_and_unknown_blocked() -> None:
     assert ok("POST", H + "/graphql", Q)
     assert ok("POST", H + "/api/gql", json.dumps({"query": "{ me { name } }"}))
