@@ -497,6 +497,7 @@ export default function Workspace() {
   }, [current, step, route]);
 
   const errorProps = { error, onDismissError: () => setError(null) };
+  const dbProfiles = health?.db_profiles ?? [];
 
   let content: React.ReactNode = null;
   if (route?.page === "new") {
@@ -515,6 +516,7 @@ export default function Workspace() {
         catalog={catalog}
         qdrantPoints={health?.qdrant_points ?? null}
         googleSheets={health?.google_sheets ?? null}
+        dbProfiles={dbProfiles}
         googleJustConnected={route.googleConnected}
         onIndexed={() => void refreshHealth()}
       />
@@ -582,6 +584,7 @@ export default function Workspace() {
           key={key}
           run={current}
           view={view}
+          dbProfiles={dbProfiles}
           liveSince={mineLive?.kind === "execute" ? mineLive.since : null}
           planIds={mineLive?.plan ?? []}
           initialTest={route?.page === "run" ? route.test : null}
@@ -768,6 +771,7 @@ export default function Workspace() {
           key={current.id}
           run={current}
           googleSheets={health?.google_sheets ?? null}
+          dbProfiles={dbProfiles}
           onClose={() => setImportOpen(false)}
           onCommitted={onImportCommitted}
         />

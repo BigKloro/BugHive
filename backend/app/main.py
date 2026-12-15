@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import time
+import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, asynccontextmanager
 from datetime import UTC, datetime
@@ -19,7 +20,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from langchain_core.language_models.chat_models import BaseChatModel
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
 from app.agents.graph import stream_test_generation
 from app.agents.nodes import regenerate_single_test_case
@@ -27,11 +28,12 @@ from app.agents.schemas import Severity, SpecNote
 from app.browser.agent import PlaywrightBrowserAgent, stream_parallel_suite
 from app.browser.guardrails import origin_for_url
 from app.browser.playbook import SitePlaybook
-from app.browser.schemas import BrowserRunRequest
+from app.browser.schemas import BrowserRunRequest, BrowserRunResult
 from app.core.cli_llm import create_cli_model
 from app.core.config import (
     ModelPairingConfig,
     PresetId,
+    Settings,
     get_demo_presets,
     get_provider_catalog,
     get_settings,
@@ -39,6 +41,16 @@ from app.core.config import (
 )
 from app.core.db import SitDatabase
 from app.core.jira import JiraError, fetch_issue
+from app.db_verify import (
+    DbCheckSpec,
+    DbConnectionTestResult,
+    DbGuardrailError,
+    ExecutionMode,
+    mask_dsn,
+    run_db_checks,
+    test_db_connection,
+    validate_readonly_sql,
+)
 from app.rag.corpus_gen import generate_demo_corpus
 from app.rag.ingest import ingest_corpus, ingest_custom_spec
 from app.rag.pdf_import import PdfExtractResult, PdfImportError, extract_prd_pdf
@@ -209,24 +221,59 @@ class TestCaseIn(BaseModel):
     severity: Severity = "high"
     persona: str = "standard_user"
     preconditions: str = ""
-    navigation_goal: str = Field(..., min_length=5)
-    expected_observable_assertion: str = Field(..., min_length=5)
+    navigation_goal: str = ""
+    expected_observable_assertion: str = ""
     source_req_ids: list[str] = Field(default_factory=list)
     approved: bool = True
     review_note: str = ""
+    execution_mode: ExecutionMode = "ui"
+    db_checks: list[DbCheckSpec] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_mode_and_db_checks(self) -> TestCaseIn:
+        if self.execution_mode in {"ui", "ui_db"}:
+            if len(self.navigation_goal.strip()) < 5:
+                raise ValueError(
+                    "navigation_goal must be at least 5 characters when execution_mode is "
+                    f"'{self.execution_mode}'."
+                )
+            if len(self.expected_observable_assertion.strip()) < 5:
+                raise ValueError(
+                    "expected_observable_assertion must be at least 5 characters when "
+                    f"execution_mode is '{self.execution_mode}'."
+                )
+        if self.execution_mode in {"ui_db", "db_only"} and len(self.db_checks) < 1:
+            raise ValueError(
+                f"At least 1 DB check is required when execution_mode is '{self.execution_mode}'."
+            )
+        for chk in self.db_checks:
+            if not chk.id.strip():
+                chk.id = f"dbc_{uuid.uuid4().hex[:8]}"
+            try:
+                chk.query = validate_readonly_sql(chk.query)
+            except DbGuardrailError as exc:
+                raise ValueError(f"Unsafe SQL in DB check '{chk.label}': {exc}") from exc
+        return self
 
 
 class TestCasesReplace(BaseModel):
     test_cases: list[TestCaseIn]
 
 
+class DbConnectionTestRequest(BaseModel):
+    db_profile: str | None = None
+    db_dsn: SecretStr | None = None
+
+
 class ExecuteRequest(BaseModel):
     test_case_ids: list[str] | None = None
     concurrency: int = Field(default=2, ge=1, le=3)
     headless: bool = True
-    # Transient credentials: used for this request only, never persisted or echoed.
+    # Transient credentials & DB target: used for this request only, never persisted or echoed.
     login_username: str | None = None
     login_password: SecretStr | None = None
+    db_profile: str | None = None
+    db_dsn: SecretStr | None = None
 
 
 class IngestRequest(BaseModel):
@@ -419,6 +466,157 @@ def _upsert_spec_note(
     return notes
 
 
+def _resolve_db_dsn(
+    db_dsn: SecretStr | None,
+    db_profile: str | None,
+    cfg: Settings,
+) -> tuple[str | None, str | None]:
+    """Resolve a transient DSN or named DB profile without ever echoing raw credentials."""
+    raw_dsn = db_dsn.get_secret_value().strip() if db_dsn is not None else ""
+    if raw_dsn:
+        return raw_dsn, None
+    profile = (db_profile or "").strip()
+    if profile:
+        profiles = cfg.get_db_profiles_map()
+        resolved = profiles.get(profile.lower())
+        if resolved:
+            return resolved, None
+        return None, f"Unknown database profile '{profile}'."
+    return None, None
+
+
+def _append_evidence(base: str, extra: str) -> str:
+    base_clean = (base or "").strip()
+    extra_clean = (extra or "").strip()
+    if base_clean and extra_clean:
+        return f"{base_clean} | {extra_clean}"
+    return base_clean or extra_clean
+
+
+async def _evaluate_post_checks(
+    tc: dict[str, Any],
+    *,
+    base_evidence: str,
+    run: dict[str, Any],
+    body: ExecuteRequest,
+    password: str | None,
+    resolved_dsn: str | None,
+    dsn_error: str | None,
+    cfg: Settings,
+) -> dict[str, Any]:
+    """Run deterministic read-only DB checks and map results to execution fields."""
+    raw_checks = list(tc.get("db_checks") or [])
+    checks: list[DbCheckSpec] = []
+    for raw_chk in raw_checks:
+        try:
+            checks.append(DbCheckSpec.model_validate(raw_chk))
+        except Exception as exc:  # noqa: BLE001
+            msg = f"Invalid DB check specification: {exc}"
+            return {
+                "outcome": "agent_blocked",
+                "failure_reason": "db_query_blocked",
+                "blocker_action_needed": msg,
+                "evidence_summary": _append_evidence(base_evidence, msg),
+                "db_check_results": [],
+            }
+
+    if not checks:
+        msg = "No read-only DB checks configured for this test case."
+        return {
+            "outcome": "agent_blocked",
+            "failure_reason": "db_query_blocked",
+            "blocker_action_needed": msg,
+            "evidence_summary": _append_evidence(base_evidence, msg),
+            "db_check_results": [],
+        }
+
+    if not resolved_dsn:
+        action_needed = (
+            dsn_error
+            or "Select a configured DB profile or provide a read-only database DSN "
+            "in Execute settings."
+        )
+        detail = dsn_error or "No read-only database target configured for DB verification."
+        return {
+            "outcome": "agent_blocked",
+            "failure_reason": "db_connection_error",
+            "blocker_action_needed": action_needed,
+            "evidence_summary": _append_evidence(base_evidence, detail),
+            "db_check_results": [],
+        }
+
+    ctx = {
+        "login_username": body.login_username or "",
+        "persona": str(tc.get("persona") or ""),
+        "test_id": str(tc.get("test_id") or ""),
+        "run_id": str(run["id"]),
+    }
+    secrets: tuple[str, ...] = (password,) if password else ()
+    results, status_code = await anyio.to_thread.run_sync(
+        lambda: run_db_checks(
+            checks,
+            dsn=resolved_dsn,
+            context=ctx,
+            secrets=secrets,
+            project_root=cfg.project_root,
+        )
+    )
+    serialized = [r.model_dump(mode="json") for r in results]
+
+    if status_code == "connection_error":
+        err = (results[0].error if results and results[0].error else None) or (
+            "Check DB connection."
+        )
+        return {
+            "outcome": "agent_blocked",
+            "failure_reason": "db_connection_error",
+            "blocker_action_needed": err,
+            "evidence_summary": _append_evidence(base_evidence, f"DB connection error: {err}"),
+            "db_check_results": serialized,
+        }
+
+    if status_code == "query_blocked":
+        err = next((r.error for r in results if r.error), None) or (
+            "Database query blocked by read-only SQL guardrails."
+        )
+        return {
+            "outcome": "agent_blocked",
+            "failure_reason": "db_query_blocked",
+            "blocker_action_needed": err,
+            "evidence_summary": _append_evidence(base_evidence, f"DB query blocked: {err}"),
+            "db_check_results": serialized,
+        }
+
+    failed_notes: list[str] = []
+    for r in results:
+        if not r.passed:
+            if r.error:
+                failed_notes.append(f"DB check failed: {r.label} — {r.error}")
+            else:
+                failed_notes.append(
+                    f"DB check failed: {r.label} — expected {r.expected_summary}, "
+                    f"actual {r.actual_summary}"
+                )
+    if failed_notes:
+        return {
+            "outcome": "bug_detected",
+            "failure_reason": None,
+            "blocker_action_needed": None,
+            "evidence_summary": _append_evidence(base_evidence, "; ".join(failed_notes)),
+            "db_check_results": serialized,
+        }
+
+    return {
+        "outcome": "test_passed",
+        "failure_reason": None,
+        "blocker_action_needed": None,
+        "evidence_summary": _append_evidence(
+            base_evidence, f"DB checks passed ({len(results)}/{len(results)})."
+        ),
+        "db_check_results": serialized,
+    }
+
+
 # ---------------------------------------------------------------- health & providers
 
 
@@ -441,7 +639,29 @@ def health(request: Request) -> dict[str, Any]:
         "default_pairing": cfg.default_model_pairing().model_dump(mode="json"),
         "jira": cfg.jira_enabled,
         "google_sheets": google_status(cfg),
+        "db_profiles": cfg.list_db_profiles_public(),
     }
+
+
+@app.get("/api/db/profiles")
+def get_db_profiles() -> dict[str, list[dict[str, str]]]:
+    return {"profiles": get_settings().list_db_profiles_public()}
+
+
+@app.post("/api/db/test-connection", response_model=DbConnectionTestResult)
+async def post_db_test_connection(body: DbConnectionTestRequest) -> DbConnectionTestResult:
+    cfg = get_settings()
+    dsn, dsn_error = _resolve_db_dsn(body.db_dsn, body.db_profile, cfg)
+    if dsn_error:
+        raise HTTPException(status_code=400, detail=dsn_error)
+    if not dsn:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide either a configured db_profile or a read-only db_dsn.",
+        )
+    return await anyio.to_thread.run_sync(
+        lambda: test_db_connection(dsn, project_root=cfg.project_root)
+    )
 
 
 @app.get("/api/providers")
@@ -704,7 +924,7 @@ async def replace_test_cases(run_id: str, body: TestCasesReplace, db: DbDep) -> 
     used_ids = {tc.test_id for tc in body.test_cases if tc.test_id}
     seq = 1
     for tc in body.test_cases:
-        case = tc.model_dump()
+        case = tc.model_dump(mode="json")
         if not case["test_id"]:
             while f"TC-MAN-{seq:02d}" in used_ids:
                 seq += 1
@@ -860,7 +1080,7 @@ async def commit_imported_test_cases(
     new_cases: list[dict[str, Any]] = []
     seq = 1
     for tc in body.test_cases:
-        case = tc.model_dump()
+        case = tc.model_dump(mode="json")
         case["id"] = None
         raw_tid = (case.get("test_id") or "").strip()
         if not raw_tid:
@@ -1001,6 +1221,13 @@ async def execute_test_cases(
 
     pairing = ModelPairingConfig.model_validate(run["model_pairing"])
     password = body.login_password.get_secret_value() if body.login_password else None
+    cfg = get_settings()
+    resolved_dsn, dsn_error = _resolve_db_dsn(body.db_dsn, body.db_profile, cfg)
+
+    db_only_cases = [tc for tc in selected if (tc.get("execution_mode") or "ui") == "db_only"]
+    ui_cases = [tc for tc in selected if (tc.get("execution_mode") or "ui") != "db_only"]
+    tc_by_id = {str(tc["id"]): tc for tc in selected}
+
     requests = [
         BrowserRunRequest.from_test_case(
             tc,
@@ -1011,7 +1238,7 @@ async def execute_test_cases(
             login_username=body.login_username or None,
             login_password=password,
         )
-        for tc in selected
+        for tc in ui_cases
     ]
     previous_status = run["status"]
     await db.clear_executions(run_id, [tc["id"] for tc in selected])
@@ -1020,7 +1247,7 @@ async def execute_test_cases(
 
     run_origin = origin_for_url(run["target_url"])
     playbook: SitePlaybook | None = None
-    if run_origin:
+    if ui_cases and run_origin:
         persisted = await db.list_site_memory(origin=run_origin)
         playbook = SitePlaybook(
             run_origin,
@@ -1036,28 +1263,208 @@ async def execute_test_cases(
         started_at: dict[str, str] = {}
         executed = 0
         finished = False
-        suite = stream_parallel_suite(
-            requests,
-            agent_factory=lambda: agent_builder(run_artifacts_dir),
-            concurrency=effective_concurrency(pairing.provider, body.concurrency),
-            playbook=playbook,
-            on_playbook_update=_persist_playbook if playbook is not None else None,
-        )
         try:
-            async with aclosing(suite) as stream:
-                async for ev in stream:
-                    data = ev["data"]
-                    if _persistable(ev):
-                        events.append(ev)
-                    elif ev["event"] == "browser.started":
-                        started_at[data["test_case_id"]] = _now_iso()
-                    elif ev["event"] == "browser.completed":
-                        await db.save_execution(
-                            run_id,
-                            {**data, "started_at": started_at.get(data["test_case_id"])},
-                        )
-                        executed += 1
-                    yield _sse(ev["event"], data)
+            for tc in db_only_cases:
+                tc_id = str(tc["id"])
+                test_id = str(tc["test_id"])
+                persona = str(tc.get("persona") or "")
+                db_exec_run_id = f"db_{uuid.uuid4().hex[:10]}"
+                started_iso = _now_iso()
+                started_at[tc_id] = started_iso
+                t0 = time.perf_counter()
+
+                db_work_ev = {
+                    "event": "swarm.agent_status",
+                    "data": {
+                        "agent": "db-verifier-1",
+                        "role": "DB Verifier",
+                        "model": "deterministic-sql",
+                        "status": "working",
+                        "detail": f"Running {test_id}: {tc.get('title') or 'DB verification'}",
+                        "timestamp": started_iso,
+                    },
+                }
+                events.append(db_work_ev)
+                yield _sse(db_work_ev["event"], db_work_ev["data"])
+
+                yield _sse(
+                    "browser.started",
+                    {
+                        "run_id": db_exec_run_id,
+                        "test_case_id": tc_id,
+                        "test_id": test_id,
+                        "worker_name": "db-verifier-1",
+                        "persona": persona,
+                        "start_url": run["target_url"],
+                        "allowed_hosts": [],
+                        "max_steps": 1,
+                    },
+                )
+
+                post = await _evaluate_post_checks(
+                    tc,
+                    base_evidence="",
+                    run=run,
+                    body=body,
+                    password=password,
+                    resolved_dsn=resolved_dsn,
+                    dsn_error=dsn_error,
+                    cfg=cfg,
+                )
+                duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                db_result = BrowserRunResult(
+                    run_id=db_exec_run_id,
+                    test_case_id=tc_id,
+                    test_id=test_id,
+                    worker_name="db-verifier-1",
+                    persona=persona,
+                    outcome=post["outcome"],
+                    failure_reason=post["failure_reason"],
+                    steps_taken=0,
+                    max_steps=1,
+                    evidence_summary=post["evidence_summary"],
+                    console_errors=[],
+                    trajectory=[],
+                    duration_ms=duration_ms,
+                    final_screenshot_path=None,
+                    deviation_notes=[],
+                    network_summary=[],
+                    blocker_action_needed=post["blocker_action_needed"],
+                    db_check_results=post["db_check_results"],
+                )
+                result_data = db_result.model_dump(mode="json")
+                await db.save_execution(run_id, {**result_data, "started_at": started_iso})
+                executed += 1
+
+                db_msg_ev = {
+                    "event": "swarm.message",
+                    "data": {
+                        "sender": "db-verifier-1",
+                        "recipient": "signoff-author",
+                        "kind": "result" if result_data["outcome"] == "test_passed" else "warning",
+                        "text": (
+                            f"{test_id} DB verification finished as {result_data['outcome']}: "
+                            f"{result_data['evidence_summary'][:140]}"
+                        ),
+                        "timestamp": _now_iso(),
+                    },
+                }
+                events.append(db_msg_ev)
+                yield _sse(db_msg_ev["event"], db_msg_ev["data"])
+
+                yield _sse("browser.completed", result_data)
+
+                db_done_ev = {
+                    "event": "swarm.agent_status",
+                    "data": {
+                        "agent": "db-verifier-1",
+                        "role": "DB Verifier",
+                        "model": "deterministic-sql",
+                        "status": "done",
+                        "detail": f"Finished {test_id} ({result_data['outcome']})",
+                        "timestamp": _now_iso(),
+                    },
+                }
+                events.append(db_done_ev)
+                yield _sse(db_done_ev["event"], db_done_ev["data"])
+
+            if requests:
+                suite = stream_parallel_suite(
+                    requests,
+                    agent_factory=lambda: agent_builder(run_artifacts_dir),
+                    concurrency=effective_concurrency(pairing.provider, body.concurrency),
+                    playbook=playbook,
+                    on_playbook_update=_persist_playbook if playbook is not None else None,
+                )
+                async with aclosing(suite) as stream:
+                    async for ev in stream:
+                        data = ev["data"]
+                        if _persistable(ev):
+                            events.append(ev)
+                        elif ev["event"] == "browser.started":
+                            started_at[data["test_case_id"]] = _now_iso()
+                        elif ev["event"] == "browser.completed":
+                            tc = tc_by_id.get(str(data.get("test_case_id") or ""))
+                            needs_db = tc is not None and (
+                                (tc.get("execution_mode") or "ui") == "ui_db"
+                                or bool(tc.get("db_checks"))
+                            )
+                            if needs_db and data.get("outcome") == "test_passed":
+                                assert tc is not None
+                                db_work_ev = {
+                                    "event": "swarm.agent_status",
+                                    "data": {
+                                        "agent": "db-verifier-1",
+                                        "role": "DB Verifier",
+                                        "model": "deterministic-sql",
+                                        "status": "working",
+                                        "detail": f"Verifying DB state for {tc['test_id']}",
+                                        "timestamp": _now_iso(),
+                                    },
+                                }
+                                events.append(db_work_ev)
+                                yield _sse(db_work_ev["event"], db_work_ev["data"])
+
+                                post = await _evaluate_post_checks(
+                                    tc,
+                                    base_evidence=str(data.get("evidence_summary") or ""),
+                                    run=run,
+                                    body=body,
+                                    password=password,
+                                    resolved_dsn=resolved_dsn,
+                                    dsn_error=dsn_error,
+                                    cfg=cfg,
+                                )
+                                data = {
+                                    **data,
+                                    "outcome": post["outcome"],
+                                    "failure_reason": post["failure_reason"],
+                                    "blocker_action_needed": post["blocker_action_needed"],
+                                    "evidence_summary": post["evidence_summary"],
+                                    "db_check_results": post["db_check_results"],
+                                }
+
+                                db_msg_ev = {
+                                    "event": "swarm.message",
+                                    "data": {
+                                        "sender": "db-verifier-1",
+                                        "recipient": "signoff-author",
+                                        "kind": (
+                                            "result"
+                                            if post["outcome"] == "test_passed"
+                                            else "warning"
+                                        ),
+                                        "text": (
+                                            f"{tc['test_id']} post-UI DB checks -> "
+                                            f"{post['outcome']}: "
+                                            f"{post['evidence_summary'][:140]}"
+                                        ),
+                                        "timestamp": _now_iso(),
+                                    },
+                                }
+                                events.append(db_msg_ev)
+                                yield _sse(db_msg_ev["event"], db_msg_ev["data"])
+
+                                db_done_ev = {
+                                    "event": "swarm.agent_status",
+                                    "data": {
+                                        "agent": "db-verifier-1",
+                                        "role": "DB Verifier",
+                                        "model": "deterministic-sql",
+                                        "status": "done",
+                                        "detail": f"Verified {tc['test_id']} ({post['outcome']})",
+                                        "timestamp": _now_iso(),
+                                    },
+                                }
+                                events.append(db_done_ev)
+                                yield _sse(db_done_ev["event"], db_done_ev["data"])
+
+                            await db.save_execution(
+                                run_id,
+                                {**data, "started_at": started_at.get(data["test_case_id"])},
+                            )
+                            executed += 1
+                        yield _sse(ev["event"], data)
 
             report: dict[str, Any] | None = None
             if executed > 0:
@@ -1103,7 +1510,12 @@ async def execute_test_cases(
                 {"run_id": run_id, "status": "completed", "executed": executed},
             )
         except Exception as exc:  # noqa: BLE001
-            yield _sse("error", {"detail": f"Execution failed: {type(exc).__name__}: {exc}"})
+            detail = f"Execution failed: {type(exc).__name__}: {exc}"
+            if resolved_dsn and resolved_dsn in detail:
+                detail = detail.replace(resolved_dsn, mask_dsn(resolved_dsn))
+            if password and password in detail:
+                detail = detail.replace(password, "[REDACTED]")
+            yield _sse("error", {"detail": detail})
         finally:
             if not finished:  # also runs on client disconnect, so the run never stays busy
                 status = "completed" if executed else previous_status

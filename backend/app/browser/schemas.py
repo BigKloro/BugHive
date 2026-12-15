@@ -35,6 +35,8 @@ FailureReason = Literal[
     "premature_verdict",
     "precondition_unmet",
     "llm_error",
+    "db_connection_error",
+    "db_query_blocked",
 ]
 
 
@@ -204,3 +206,4 @@ class BrowserRunResult(BaseModel):
     network_summary: list[str] = Field(default_factory=list)
     blocker_action_needed: str | None = None
     learned_site_notes: list[str] = Field(default_factory=list)
+    db_check_results: list[dict[str, Any]] = Field(default_factory=list)

@@ -17,6 +17,12 @@ from openpyxl.worksheet.worksheet import Worksheet
 from pydantic import BaseModel, Field
 
 from app.agents.schemas import Severity
+from app.db_verify import (
+    DbCheckSpec,
+    DbGuardrailError,
+    ExecutionMode,
+    validate_readonly_sql,
+)
 from app.rag.schemas import RequirementSpec
 
 MAX_FILE_BYTES = 15 * 1024 * 1024
@@ -38,9 +44,12 @@ ImportField = Literal[
     "source_req_ids",
     "status",
     "review_note",
+    "execution_mode",
+    "db_query",
+    "db_expected",
 ]
 
-_IMPORT_FIELDS: tuple[ImportField, ...] = (
+_CORE_IMPORT_FIELDS: tuple[ImportField, ...] = (
     "test_id",
     "title",
     "navigation_goal",
@@ -53,6 +62,12 @@ _IMPORT_FIELDS: tuple[ImportField, ...] = (
     "status",
     "review_note",
 )
+_DB_IMPORT_FIELDS: tuple[ImportField, ...] = (
+    "execution_mode",
+    "db_query",
+    "db_expected",
+)
+_IMPORT_FIELDS: tuple[ImportField, ...] = (*_CORE_IMPORT_FIELDS, *_DB_IMPORT_FIELDS)
 _IMPORT_FIELD_SET: frozenset[str] = frozenset(_IMPORT_FIELDS)
 
 _PREFERRED_SHEET_TIER1: tuple[str, ...] = ("test script", "test scripts", "testscript")
@@ -321,7 +336,43 @@ _FIELD_SYNONYMS: dict[ImportField, tuple[str, ...]] = {
         "observations",
         "memo",
     ),
+    "execution_mode": (
+        "execution mode",
+        "mode eksekusi",
+        "test mode",
+        "mode pengujian",
+        "mode",
+    ),
+    "db_query": (
+        "db query",
+        "sql query",
+        "query db",
+        "database query",
+        "db sql",
+        "verification query",
+        "kueri db",
+        "query sql",
+        "sql",
+    ),
+    "db_expected": (
+        "db expected",
+        "expected db result",
+        "expected db",
+        "db expected result",
+        "db assertion",
+        "expected database result",
+        "ekspektasi db",
+        "hasil db",
+        "hasil database",
+    ),
 }
+
+_DB_HEADER_TOKEN_RE = re.compile(r"\b(?:db|sql|database)\b")
+_DB_NO_ROWS_RE = re.compile(r"(?i)^(?:no[_\s-]?rows?|empty|0\s*rows?|={1,2}\s*0|0)$")
+_DB_ROW_COUNT_RE = re.compile(r"(?i)^(?:row[_\s]?count|rows?)?\s*(>=|<=|==|!=|>|<|=)\s*(\d+)$")
+_DB_NOT_NULL_RE = re.compile(r"(?i)^([A-Za-z_][A-Za-z0-9_.]*)\s+(?:is\s+)?not\s+null$")
+_DB_CONTAINS_RE = re.compile(r"(?i)^([A-Za-z_][A-Za-z0-9_.]*)\s+contains\s+(.+)$")
+_DB_EQUALS_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]*)\s*==?\s*(.+)$")
 
 _POS_NEG_HEADERS: frozenset[str] = frozenset(
     {"pos neg", "positive negative", "positif negatif", "polarity"}
@@ -449,6 +500,8 @@ class ImportPreviewCase(BaseModel):
     source_req_ids: list[str] = Field(default_factory=list)
     approved: bool = True
     review_note: str = ""
+    execution_mode: ExecutionMode = "ui"
+    db_checks: list[DbCheckSpec] = Field(default_factory=list)
     valid: bool = True
     issues: list[str] = Field(default_factory=list)
 
@@ -680,6 +733,8 @@ def _match_headers(
         for syn in _FIELD_SYNONYMS[field]:
             if len(syn) < 4:
                 continue
+            if field == "execution_mode" and syn == "mode":
+                continue
             pattern = re.compile(rf"\b{re.escape(syn)}\b")
             matched = next(
                 (
@@ -688,6 +743,10 @@ def _match_headers(
                     if idx not in used_indices
                     and len(norm) <= 60
                     and norm not in _IGNORED_FUZZY_HEADERS
+                    and not (
+                        field in ("expected_observable_assertion", "navigation_goal")
+                        and _DB_HEADER_TOKEN_RE.search(norm)
+                    )
                     and pattern.search(norm)
                 ),
                 None,
@@ -1071,6 +1130,78 @@ def _has_password_literal(values: list[str]) -> bool:
     return False
 
 
+def _strip_quotes(text: str) -> str:
+    val = text.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
+        return val[1:-1]
+    return val
+
+
+def _normalize_execution_mode(raw: str) -> ExecutionMode | None:
+    norm = _normalize_header(raw)
+    if not norm:
+        return None
+    if norm in {"db only", "db", "database only", "sql only", "sql"}:
+        return "db_only"
+    if norm in {"ui db", "ui and db", "ui plus db", "hybrid", "ui database"}:
+        return "ui_db"
+    if norm in {"ui", "ui only", "browser", "browser only"}:
+        return "ui"
+    return None
+
+
+def _parse_db_expected(raw: str) -> dict[str, Any]:
+    """Parse concise spreadsheet DB expected shorthand into DbCheckSpec assertion fields."""
+    text = raw.strip()
+    if not text:
+        return {"assertion_type": "row_count", "operator": ">=", "expected": "1", "column": None}
+
+    if _DB_NO_ROWS_RE.match(text):
+        return {"assertion_type": "no_rows", "operator": "==", "expected": "0", "column": None}
+
+    m_cnt = _DB_ROW_COUNT_RE.match(text)
+    if m_cnt:
+        op = "==" if m_cnt.group(1) == "=" else m_cnt.group(1)
+        num = m_cnt.group(2)
+        if op == "==" and num == "0":
+            return {"assertion_type": "no_rows", "operator": "==", "expected": "0", "column": None}
+        return {"assertion_type": "row_count", "operator": op, "expected": num, "column": None}
+
+    m_nn = _DB_NOT_NULL_RE.match(text)
+    if m_nn:
+        return {
+            "assertion_type": "not_null",
+            "column": m_nn.group(1),
+            "operator": "==",
+            "expected": None,
+        }
+
+    m_cont = _DB_CONTAINS_RE.match(text)
+    if m_cont:
+        return {
+            "assertion_type": "field_contains",
+            "column": m_cont.group(1),
+            "operator": "==",
+            "expected": _strip_quotes(m_cont.group(2)),
+        }
+
+    m_eq = _DB_EQUALS_RE.match(text)
+    if m_eq:
+        return {
+            "assertion_type": "field_equals",
+            "column": m_eq.group(1),
+            "operator": "==",
+            "expected": _strip_quotes(m_eq.group(2)),
+        }
+
+    if text.isdigit():
+        if text == "0":
+            return {"assertion_type": "no_rows", "operator": "==", "expected": "0", "column": None}
+        return {"assertion_type": "row_count", "operator": "==", "expected": text, "column": None}
+
+    return {"assertion_type": "row_count", "operator": ">=", "expected": "1", "column": None}
+
+
 def parse_spreadsheet(
     raw_bytes: bytes,
     *,
@@ -1170,7 +1301,7 @@ def parse_spreadsheet(
             selected_sheet=selected_sheet,
             header_row=1,
             detected_headers=[],
-            column_mapping={f: None for f in _IMPORT_FIELDS},
+            column_mapping={f: None for f in _CORE_IMPORT_FIELDS},
             test_cases=[],
             requirements=[],
             warnings=warnings,
@@ -1263,6 +1394,7 @@ def parse_spreadsheet(
         own_title = _get_own_val(row, row_num, col_idx["title"])
         own_steps = _get_own_val(row, row_num, col_idx["navigation_goal"])
         own_expected = _get_own_val(row, row_num, col_idx["expected_observable_assertion"])
+        own_db_query = _get_own_val(row, row_num, col_idx["db_query"])
 
         # Multi-row continuation: empty own test_id & empty own title with step/expected text.
         if (
@@ -1271,6 +1403,7 @@ def parse_spreadsheet(
             and raw_cases
             and not own_tc_id
             and not own_title
+            and not own_db_query
             and (own_steps or own_expected)
         ):
             prev = raw_cases[-1]
@@ -1294,9 +1427,12 @@ def parse_spreadsheet(
         title_raw = _get_val(row, col_idx["title"])
         steps_raw = _get_val(row, col_idx["navigation_goal"])
         expected_raw = _get_val(row, col_idx["expected_observable_assertion"])
+        exec_mode_raw = _get_val(row, col_idx["execution_mode"])
+        db_query_raw = _get_val(row, col_idx["db_query"])
+        db_expected_raw = _get_val(row, col_idx["db_expected"])
 
-        # Skip stray footer/annotation rows that lack all 4 core test-case fields.
-        if not any((tc_id_raw, title_raw, steps_raw, expected_raw)):
+        # Skip stray footer/annotation rows that lack core test-case fields and DB query.
+        if not any((tc_id_raw, title_raw, steps_raw, expected_raw, db_query_raw)):
             continue
 
         if len(raw_cases) >= MAX_PARSED_CASES:
@@ -1327,7 +1463,7 @@ def parse_spreadsheet(
         ):
             password_detected = True
 
-        allow_continuation = bool(own_tc_id or own_title)
+        allow_continuation = bool(own_tc_id or own_title or own_db_query)
         raw_cases.append(
             {
                 "row_number": row_num,
@@ -1346,6 +1482,9 @@ def parse_spreadsheet(
                 "source_req_ids": req_ids,
                 "approved": _normalize_approved(status_raw),
                 "review_note": note_raw,
+                "execution_mode_raw": exec_mode_raw,
+                "db_query": db_query_raw,
+                "db_expected": db_expected_raw,
             }
         )
 
@@ -1389,10 +1528,53 @@ def parse_spreadsheet(
             issues.append("Title is required.")
         elif len(title) > 300:
             issues.append("Title exceeds 300 characters.")
-        if len(goal) < 5:
-            issues.append("Test steps / navigation goal must be at least 5 characters.")
-        if len(expected) < 5:
-            issues.append("Expected result must be at least 5 characters.")
+
+        explicit_mode = _normalize_execution_mode(item["execution_mode_raw"])
+        db_query = item["db_query"].strip()
+        db_expected = item["db_expected"].strip()
+        db_checks: list[DbCheckSpec] = []
+
+        if db_query:
+            if explicit_mode == "db_only" or (not goal and not expected):
+                exec_mode: ExecutionMode = "db_only"
+            else:
+                exec_mode = "ui_db"
+            try:
+                cleaned_sql = validate_readonly_sql(db_query)
+            except DbGuardrailError as exc:
+                issues.append(f"Unsafe or invalid DB query: {exc}")
+            else:
+                if len(cleaned_sql) > 4000:
+                    issues.append("DB query exceeds the maximum length of 4000 characters.")
+                else:
+                    parsed_exp = _parse_db_expected(db_expected)
+                    slug_id = re.sub(r"[^a-z0-9]+", "_", final_id.lower()).strip("_") or "row"
+                    check_label = f"DB check: {title or final_id}"[:200]
+                    db_checks.append(
+                        DbCheckSpec(
+                            id=f"dbc_{slug_id}_1",
+                            label=check_label,
+                            query=cleaned_sql,
+                            assertion_type=parsed_exp["assertion_type"],
+                            column=parsed_exp["column"],
+                            operator=parsed_exp["operator"],
+                            expected=parsed_exp["expected"],
+                        )
+                    )
+        elif explicit_mode == "db_only":
+            exec_mode = "db_only"
+            issues.append("DB query is required when execution_mode is 'db_only'.")
+        elif explicit_mode == "ui_db":
+            exec_mode = "ui_db"
+            issues.append("DB query is required when execution_mode is 'ui_db'.")
+        else:
+            exec_mode = "ui"
+
+        if exec_mode != "db_only":
+            if len(goal) < 5:
+                issues.append("Test steps / navigation goal must be at least 5 characters.")
+            if len(expected) < 5:
+                issues.append("Expected result must be at least 5 characters.")
 
         valid = len(issues) == 0
         approved = bool(item["approved"]) if valid else False
@@ -1414,6 +1596,8 @@ def parse_spreadsheet(
                 source_req_ids=item["source_req_ids"],
                 approved=approved,
                 review_note=item["review_note"],
+                execution_mode=exec_mode,
+                db_checks=db_checks,
                 valid=valid,
                 issues=issues,
             )
@@ -1448,6 +1632,15 @@ def parse_spreadsheet(
     approved_count = sum(1 for c in preview_cases if c.valid and c.approved)
     skipped_count = sum(1 for c in preview_cases if c.valid and not c.approved)
 
+    public_mapping: dict[str, str | None] = {
+        f: effective_mapping[f] for f in _CORE_IMPORT_FIELDS
+    }
+    for f in _DB_IMPORT_FIELDS:
+        if effective_mapping[f] is not None or (
+            column_mapping is not None and f in column_mapping
+        ):
+            public_mapping[f] = effective_mapping[f]
+
     return ImportPreviewResult(
         source_type=resolved_source_type,
         source_name=safe_name,
@@ -1457,7 +1650,7 @@ def parse_spreadsheet(
         selected_sheet=selected_sheet,
         header_row=header_row,
         detected_headers=detected_headers,
-        column_mapping=effective_mapping,
+        column_mapping=public_mapping,
         test_cases=preview_cases,
         requirements=requirements,
         warnings=warnings,

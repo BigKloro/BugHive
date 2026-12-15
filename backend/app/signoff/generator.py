@@ -53,7 +53,10 @@ def _latest_executions(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def _repro_steps(tc: dict[str, Any], ex: dict[str, Any], target_url: str) -> list[str]:
     steps: list[str] = []
     trajectory = ex.get("trajectory", [])
-    if not trajectory or trajectory[0].get("action") != "navigate":
+    is_db_only = (tc.get("execution_mode") or "ui") == "db_only"
+    if is_db_only and not trajectory:
+        steps.append("Execute read-only database verification check(s).")
+    elif not trajectory or trajectory[0].get("action") != "navigate":
         steps.append(f"Open {target_url}")
     if tc.get("preconditions"):
         steps.append(f"Precondition: {tc['preconditions']}")
@@ -72,7 +75,15 @@ def _repro_steps(tc: dict[str, Any], ex: dict[str, Any], target_url: str) -> lis
         else:
             line = f"{str(action).capitalize()} {target}".strip()
             steps.append(f"{line} ({thought[:140]})" if thought else line)
-    steps.append(f"Expected: {tc.get('expected_observable_assertion', '')}")
+    expected_text = str(tc.get("expected_observable_assertion") or "").strip()
+    if expected_text or not is_db_only:
+        steps.append(f"Expected: {tc.get('expected_observable_assertion', '')}")
+    for chk in ex.get("db_check_results") or []:
+        if not chk.get("passed"):
+            label = str(chk.get("label") or chk.get("check_id") or "DB check").strip()
+            exp = str(chk.get("expected_summary") or "").strip()
+            if exp:
+                steps.append(f"DB check ({label}) expected: {exp}")
     steps.append(f"Actual: {ex.get('evidence_summary', '')}")
     return steps
 
@@ -116,6 +127,7 @@ def compute_signoff_facts(run: dict[str, Any]) -> dict[str, Any]:
                     "repro_steps": _repro_steps(tc, ex, target_url),
                     "console_errors": list(ex.get("console_errors", [])),
                     "deviation_notes": list(ex.get("deviation_notes") or []),
+                    "db_check_results": list(ex.get("db_check_results") or []),
                     "screenshot_path": _screenshot(ex),
                 }
             )
@@ -324,6 +336,21 @@ def render_markdown(run: dict[str, Any], report: dict[str, Any]) -> str:
         if d["console_errors"]:
             lines.append("- **Console errors:**")
             lines += [f"  - `{_cell(e)}`" for e in d["console_errors"]]
+        db_checks = d.get("db_check_results") or []
+        if db_checks:
+            lines.append("- **Database checks:**")
+            for chk in db_checks:
+                status_tag = "PASS" if chk.get("passed") else "FAIL"
+                label = _cell(chk.get("label") or chk.get("check_id") or "DB check")
+                err = str(chk.get("error") or "").strip()
+                if err:
+                    lines.append(f"  - `[{status_tag}]` **{label}** — Error: {_cell(err)}")
+                else:
+                    exp = _cell(chk.get("expected_summary") or "-")
+                    act = _cell(chk.get("actual_summary") or "-")
+                    lines.append(
+                        f"  - `[{status_tag}]` **{label}** — Expected: {exp}; Actual: {act}"
+                    )
         lines += ["", "**Steps to reproduce:**", *[f"{i}. {s}" for i, s in enumerate(d["repro_steps"], 1)]]
 
     lines += ["", "## Coverage Gaps & Risks"]

@@ -49,12 +49,14 @@ CREATE TABLE IF NOT EXISTS test_cases (
     severity TEXT NOT NULL DEFAULT 'high',
     persona TEXT NOT NULL DEFAULT 'standard_user',
     preconditions TEXT NOT NULL DEFAULT '',
-    navigation_goal TEXT NOT NULL,
-    expected_observable_assertion TEXT NOT NULL,
+    navigation_goal TEXT NOT NULL DEFAULT '',
+    expected_observable_assertion TEXT NOT NULL DEFAULT '',
     source_req_ids_json TEXT NOT NULL DEFAULT '[]',
     approved INTEGER NOT NULL DEFAULT 1,
     sort_order INTEGER NOT NULL DEFAULT 0,
     review_note TEXT NOT NULL DEFAULT '',
+    execution_mode TEXT NOT NULL DEFAULT 'ui',
+    db_checks_json TEXT NOT NULL DEFAULT '[]',
     FOREIGN KEY(run_id) REFERENCES sit_runs(id) ON DELETE CASCADE
 );
 
@@ -76,6 +78,7 @@ CREATE TABLE IF NOT EXISTS test_executions (
     deviation_notes_json TEXT NOT NULL DEFAULT '[]',
     network_summary_json TEXT NOT NULL DEFAULT '[]',
     blocker_action_needed TEXT,
+    db_check_results_json TEXT NOT NULL DEFAULT '[]',
     started_at TEXT NOT NULL,
     completed_at TEXT,
     FOREIGN KEY(run_id) REFERENCES sit_runs(id) ON DELETE CASCADE
@@ -109,6 +112,16 @@ class SitDatabase:
                 await db.execute(
                     "ALTER TABLE sit_runs ADD COLUMN spec_notes_json TEXT NOT NULL DEFAULT '[]';"
                 )
+            tc_cur = await db.execute("PRAGMA table_info(test_cases);")
+            tc_cols = {row[1] for row in await tc_cur.fetchall()}
+            if "execution_mode" not in tc_cols:
+                await db.execute(
+                    "ALTER TABLE test_cases ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'ui';"
+                )
+            if "db_checks_json" not in tc_cols:
+                await db.execute(
+                    "ALTER TABLE test_cases ADD COLUMN db_checks_json TEXT NOT NULL DEFAULT '[]';"
+                )
             ex_cur = await db.execute("PRAGMA table_info(test_executions);")
             ex_cols = {row[1] for row in await ex_cur.fetchall()}
             if "deviation_notes_json" not in ex_cols:
@@ -122,6 +135,11 @@ class SitDatabase:
             if "blocker_action_needed" not in ex_cols:
                 await db.execute(
                     "ALTER TABLE test_executions ADD COLUMN blocker_action_needed TEXT;"
+                )
+            if "db_check_results_json" not in ex_cols:
+                await db.execute(
+                    "ALTER TABLE test_executions "
+                    "ADD COLUMN db_check_results_json TEXT NOT NULL DEFAULT '[]';"
                 )
             await db.commit()
 
@@ -253,8 +271,9 @@ class SitDatabase:
                     INSERT INTO test_cases (
                         id, run_id, test_id, dimension, title, severity, persona,
                         preconditions, navigation_goal, expected_observable_assertion,
-                        source_req_ids_json, approved, sort_order, review_note
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        source_req_ids_json, approved, sort_order, review_note,
+                        execution_mode, db_checks_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         case_id,
@@ -265,12 +284,14 @@ class SitDatabase:
                         tc.get("severity", "high"),
                         tc.get("persona", "standard_user"),
                         tc.get("preconditions", ""),
-                        tc["navigation_goal"],
-                        tc["expected_observable_assertion"],
+                        tc.get("navigation_goal", ""),
+                        tc.get("expected_observable_assertion", ""),
                         json.dumps(tc.get("source_req_ids", [])),
                         1 if tc.get("approved", True) else 0,
                         idx,
                         tc.get("review_note", ""),
+                        tc.get("execution_mode") or "ui",
+                        json.dumps(tc.get("db_checks", [])),
                     ),
                 )
             await db.execute(
@@ -296,6 +317,8 @@ class SitDatabase:
             "source_req_ids": ("source_req_ids_json", json.dumps),
             "approved": ("approved", lambda v: 1 if v else 0),
             "review_note": ("review_note", lambda v: v),
+            "execution_mode": ("execution_mode", lambda v: v or "ui"),
+            "db_checks": ("db_checks_json", json.dumps),
         }
         assignments: list[str] = []
         values: list[Any] = []
@@ -349,8 +372,8 @@ class SitDatabase:
                     failure_reason, steps_taken, max_steps, duration_ms,
                     evidence_summary, console_errors_json, trajectory_json,
                     final_screenshot_path, deviation_notes_json, network_summary_json,
-                    blocker_action_needed, started_at, completed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    blocker_action_needed, db_check_results_json, started_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     exec_id,
@@ -370,6 +393,7 @@ class SitDatabase:
                     json.dumps(execution.get("deviation_notes", [])),
                     json.dumps(execution.get("network_summary", [])),
                     execution.get("blocker_action_needed"),
+                    json.dumps(execution.get("db_check_results", [])),
                     execution.get("started_at") or _now_iso(),
                     execution.get("completed_at") or _now_iso(),
                 ),
@@ -430,6 +454,8 @@ class SitDatabase:
                         "source_req_ids": json.loads(t["source_req_ids_json"]),
                         "approved": bool(t["approved"]),
                         "review_note": t["review_note"],
+                        "execution_mode": t["execution_mode"] or "ui",
+                        "db_checks": json.loads(t["db_checks_json"]),
                     }
                     for t in tc_rows
                 ],
@@ -451,6 +477,7 @@ class SitDatabase:
                         "deviation_notes": json.loads(e["deviation_notes_json"]),
                         "network_summary": json.loads(e["network_summary_json"]),
                         "blocker_action_needed": e["blocker_action_needed"],
+                        "db_check_results": json.loads(e["db_check_results_json"]),
                         "started_at": e["started_at"],
                         "completed_at": e["completed_at"],
                     }

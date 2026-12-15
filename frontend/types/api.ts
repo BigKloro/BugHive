@@ -37,6 +37,51 @@ export interface GoogleSheetsStatus {
   can_import?: boolean;
 }
 
+export type ExecutionMode = "ui" | "ui_db" | "db_only";
+export type DbEngine = "sqlite" | "postgresql";
+export type DbAssertionType = "row_count" | "field_equals" | "field_contains" | "not_null" | "no_rows";
+export type DbCompareOperator = "==" | "!=" | ">=" | "<=" | ">" | "<";
+
+export interface DbCheckSpec {
+  id?: string;
+  label: string;
+  query: string;
+  params_template: Record<string, string>;
+  assertion_type: DbAssertionType;
+  column?: string | null;
+  operator: DbCompareOperator;
+  expected?: string | null;
+}
+
+export interface DbCheckResult {
+  check_id: string;
+  label: string;
+  query: string;
+  passed: boolean;
+  engine: DbEngine | null;
+  row_count: number;
+  columns: string[];
+  sample_rows: Record<string, unknown>[];
+  expected_summary: string;
+  actual_summary: string;
+  error: string | null;
+  duration_ms: number;
+}
+
+export interface DbProfilePublic {
+  name: string;
+  engine: DbEngine;
+  masked_target: string;
+}
+
+export interface DbConnectionTestResult {
+  ok: boolean;
+  engine: DbEngine | null;
+  masked_target: string;
+  latency_ms: number;
+  detail: string;
+}
+
 export interface HealthResponse {
   status: string;
   providers: Record<ProviderId, boolean>;
@@ -45,6 +90,7 @@ export interface HealthResponse {
   default_pairing: ModelPairing;
   jira: boolean;
   google_sheets: GoogleSheetsStatus;
+  db_profiles?: DbProfilePublic[];
 }
 
 // ---- Runs ----
@@ -94,6 +140,8 @@ export interface TestCase {
   source_req_ids: string[];
   approved: boolean;
   review_note: string;
+  execution_mode?: ExecutionMode;
+  db_checks?: DbCheckSpec[];
 }
 
 /** Test case as sent to PUT /test-cases (omit id/test_id for new manual rows). */
@@ -146,6 +194,7 @@ export interface Execution {
   deviation_notes?: string[];
   network_summary?: string[];
   blocker_action_needed?: string | null;
+  db_check_results?: DbCheckResult[];
   started_at: string;
   completed_at: string | null;
 }
@@ -179,6 +228,7 @@ export interface Defect {
   repro_steps: string[];
   console_errors: string[];
   screenshot_path: string | null;
+  db_check_results?: DbCheckResult[];
 }
 
 export interface CoverageGap {
@@ -264,7 +314,10 @@ export type ImportField =
   | "persona"
   | "source_req_ids"
   | "status"
-  | "review_note";
+  | "review_note"
+  | "execution_mode"
+  | "db_query"
+  | "db_expected";
 
 export interface ImportPreviewCase {
   row_number: number;
@@ -279,6 +332,8 @@ export interface ImportPreviewCase {
   source_req_ids: string[];
   approved: boolean;
   review_note: string;
+  execution_mode?: ExecutionMode;
+  db_checks?: DbCheckSpec[];
   valid: boolean;
   issues: string[];
 }
@@ -363,6 +418,8 @@ export interface ExecuteRequest {
   headless: boolean;
   login_username?: string;
   login_password?: string;
+  db_profile?: string;
+  db_dsn?: string;
 }
 
 // ---- Knowledge base ----
@@ -494,6 +551,7 @@ export interface BrowserCompletedData {
   deviation_notes?: string[];
   network_summary?: string[];
   blocker_action_needed?: string | null;
+  db_check_results?: DbCheckResult[];
 }
 
 export interface SiteMemoryNote {

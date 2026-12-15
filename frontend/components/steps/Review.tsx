@@ -1,11 +1,35 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Requirement, Severity, SpecNote, SpecNoteKind, TestCase, TestCaseInput } from "@/types/api";
+import type {
+  DbAssertionType,
+  DbCheckSpec,
+  DbCompareOperator,
+  ExecutionMode,
+  Requirement,
+  Severity,
+  SpecNote,
+  SpecNoteKind,
+  TestCase,
+  TestCaseInput,
+} from "@/types/api";
 import { useHistory } from "@/lib/useHistory";
-import { BarNote, Icon, PageFrame, SeverityBadge } from "@/components/ui";
+import { BarNote, Icon, PageFrame, Segmented, SeverityBadge } from "@/components/ui";
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
+const EXEC_MODES: ReadonlyArray<readonly [ExecutionMode, string]> = [
+  ["ui", "UI only"],
+  ["ui_db", "UI + DB"],
+  ["db_only", "DB only"],
+];
+const DB_ASSERTION_TYPES: ReadonlyArray<readonly [DbAssertionType, string]> = [
+  ["row_count", "Row count"],
+  ["field_equals", "Field equals"],
+  ["field_contains", "Field contains"],
+  ["not_null", "Not null"],
+  ["no_rows", "No rows"],
+];
+const DB_OPERATORS: DbCompareOperator[] = [">=", "==", "<=", ">", "<", "!="];
 const NOTE_KINDS: ReadonlyArray<readonly [SpecNoteKind, string]> = [
   ["assumption", "Assumption"],
   ["ambiguity", "Ambiguity"],
@@ -22,7 +46,31 @@ const DIM_LABELS: Record<string, string> = {
 
 type Draft = TestCaseInput & { key: string };
 
-const toDraft = (tc: TestCase): Draft => ({ ...tc, key: tc.id });
+const needsColumn = (t: DbAssertionType): boolean => t === "field_equals" || t === "field_contains" || t === "not_null";
+const needsExpected = (t: DbAssertionType): boolean => t === "row_count" || t === "field_equals" || t === "field_contains";
+const needsOperator = (t: DbAssertionType): boolean => t === "row_count";
+
+function blankDbCheck(index: number): DbCheckSpec {
+  return {
+    label: `DB check ${index + 1}`,
+    query: "",
+    params_template: {},
+    assertion_type: "row_count",
+    column: null,
+    operator: ">=",
+    expected: "1",
+  };
+}
+
+const toDraft = (tc: TestCase): Draft => ({
+  ...tc,
+  execution_mode: tc.execution_mode ?? "ui",
+  db_checks: (tc.db_checks ?? []).map((c) => ({
+    ...c,
+    params_template: { ...(c.params_template ?? {}) },
+  })),
+  key: tc.id,
+});
 
 function blankCase(key: string, reqId?: string): Draft {
   return {
@@ -37,20 +85,53 @@ function blankCase(key: string, reqId?: string): Draft {
     source_req_ids: reqId ? [reqId] : [],
     approved: true,
     review_note: "",
+    execution_mode: "ui",
+    db_checks: [],
   };
 }
 
 function problemOf(c: Draft): string | null {
+  const mode: ExecutionMode = c.execution_mode ?? "ui";
   if (!c.title.trim()) return "Title is required.";
-  if (c.navigation_goal.trim().length < 5) return "Goal needs at least 5 characters.";
-  if (c.expected_observable_assertion.trim().length < 5) return "Expected result needs at least 5 characters.";
+  if (mode !== "db_only") {
+    if (c.navigation_goal.trim().length < 5) return "Goal needs at least 5 characters.";
+    if (c.expected_observable_assertion.trim().length < 5) return "Expected result needs at least 5 characters.";
+  }
+  if (mode !== "ui") {
+    const checks = c.db_checks ?? [];
+    if (checks.length === 0) return "Add at least one DB check.";
+    for (let i = 0; i < checks.length; i += 1) {
+      const chk = checks[i];
+      if (!chk.label.trim()) return `DB check #${i + 1}: label is required.`;
+      if (chk.query.trim().length < 6) return `DB check #${i + 1}: SQL query needs at least 6 characters.`;
+      if (needsColumn(chk.assertion_type) && !(chk.column ?? "").trim()) {
+        return `DB check #${i + 1}: column is required.`;
+      }
+    }
+  }
   return null;
 }
 
 const toPayload = (drafts: Draft[]): TestCaseInput[] =>
   drafts.map((d) => {
+    const mode: ExecutionMode = d.execution_mode ?? "ui";
+    const dbChecks: DbCheckSpec[] =
+      mode === "ui"
+        ? []
+        : (d.db_checks ?? []).map((c) => ({
+            id: c.id || undefined,
+            label: c.label.trim(),
+            query: c.query.trim(),
+            params_template: c.params_template ?? {},
+            assertion_type: c.assertion_type,
+            column: needsColumn(c.assertion_type) ? c.column?.trim() || null : null,
+            operator: c.operator ?? ">=",
+            expected: needsExpected(c.assertion_type) ? (c.expected ?? "") : null,
+          }));
     const tc: TestCaseInput & { key?: string } = {
       ...d,
+      execution_mode: mode,
+      db_checks: dbChecks,
       source_req_ids: d.source_req_ids.map((s) => s.trim()).filter(Boolean),
     };
     delete tc.key;
@@ -129,7 +210,7 @@ export default function Review({
       return false;
     }
     if (version.current === v && saved.length === current.length) {
-      const merged = saved.map((tc, i) => ({ ...tc, key: current[i].key }));
+      const merged = saved.map((tc, i) => ({ ...toDraft(tc), key: current[i].key }));
       latest.current = merged;
       history.reset(merged, true);
       setSave("saved");
@@ -222,6 +303,46 @@ export default function Review({
       fieldKey ? `${key}:${fieldKey}` : undefined,
     );
 
+  const setExecutionMode = (key: string, nextMode: ExecutionMode) =>
+    commit(
+      drafts.map((d) => {
+        if (d.key !== key) return d;
+        const checks = d.db_checks ?? [];
+        return {
+          ...d,
+          execution_mode: nextMode,
+          db_checks: nextMode !== "ui" && checks.length === 0 ? [blankDbCheck(0)] : checks,
+        };
+      }),
+    );
+
+  const addDbCheck = (key: string) =>
+    commit(
+      drafts.map((d) => {
+        if (d.key !== key) return d;
+        const checks = d.db_checks ?? [];
+        return { ...d, db_checks: [...checks, blankDbCheck(checks.length)] };
+      }),
+    );
+
+  const updateDbCheck = (key: string, checkIdx: number, patch: Partial<DbCheckSpec>, fieldKey?: string) =>
+    commit(
+      drafts.map((d) => {
+        if (d.key !== key) return d;
+        const checks = (d.db_checks ?? []).map((chk, i) => (i === checkIdx ? { ...chk, ...patch } : chk));
+        return { ...d, db_checks: checks };
+      }),
+      fieldKey ? `${key}:db:${checkIdx}:${fieldKey}` : undefined,
+    );
+
+  const removeDbCheck = (key: string, checkIdx: number) =>
+    commit(
+      drafts.map((d) => {
+        if (d.key !== key) return d;
+        return { ...d, db_checks: (d.db_checks ?? []).filter((_, i) => i !== checkIdx) };
+      }),
+    );
+
   const remove = (key: string) => {
     const target = drafts.find((d) => d.key === key);
     if (!target) return;
@@ -243,6 +364,11 @@ export default function Review({
       test_id: undefined,
       title: `${src.title} (copy)`,
       review_note: "",
+      db_checks: (src.db_checks ?? []).map((c) => ({
+        ...c,
+        id: undefined,
+        params_template: { ...(c.params_template ?? {}) },
+      })),
     };
     const next = [...drafts];
     next.splice(idx + 1, 0, copy);
@@ -313,7 +439,8 @@ export default function Review({
     if (sev !== "all" && d.severity !== sev) return false;
     if (req !== "all" && !d.source_req_ids.includes(req)) return false;
     if (q) {
-      const hay = `${d.test_id ?? ""} ${d.title} ${d.navigation_goal} ${d.expected_observable_assertion} ${d.persona} ${d.source_req_ids.join(" ")}`.toLowerCase();
+      const dbText = (d.db_checks ?? []).map((c) => `${c.label} ${c.query}`).join(" ");
+      const hay = `${d.test_id ?? ""} ${d.title} ${d.navigation_goal} ${d.expected_observable_assertion} ${d.persona} ${d.source_req_ids.join(" ")} ${d.execution_mode ?? ""} ${dbText}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -578,6 +705,8 @@ export default function Review({
           const isOpen = open === d.key;
           const id = d.test_id ?? "New";
           const isRegen = Boolean(d.id && regeneratingId === d.id);
+          const mode: ExecutionMode = d.execution_mode ?? "ui";
+          const dbChecks = d.db_checks ?? [];
           return (
             <div key={d.key} id={`tc-${d.key}`} className={`tc ${flashKey === d.key ? "flash" : ""}`}>
               <label className="ck">
@@ -587,6 +716,12 @@ export default function Review({
               <span className="mono">{id}</span>
               <button type="button" className="ttl" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : d.key)}>
                 <span>{d.title || "Untitled"}</span>
+                {mode !== "ui" && (
+                  <span className="pill acc">
+                    {mode === "db_only" ? "DB Only" : "UI + DB"}
+                    {dbChecks.length > 0 ? ` · ${dbChecks.length}` : ""}
+                  </span>
+                )}
                 {d.source_req_ids.map((r) => (
                   <span key={r} className="tag">
                     {r}
@@ -655,6 +790,16 @@ export default function Review({
                     Title
                     <input className="field" value={d.title} onChange={(e) => update(d.key, { title: e.target.value }, "title")} />
                   </label>
+                  <div className="full grid gap-1.5">
+                    <span className="text-[13.5px] text-mute">Execution mode</span>
+                    <Segmented
+                      label="Execution mode"
+                      options={EXEC_MODES}
+                      value={mode}
+                      onChange={(nextMode) => setExecutionMode(d.key, nextMode)}
+                      disabled={locked ? ["ui", "ui_db", "db_only"] : []}
+                    />
+                  </div>
                   <label>
                     Severity
                     <select className="field" value={d.severity} onChange={(e) => update(d.key, { severity: e.target.value as Severity })}>
@@ -687,22 +832,154 @@ export default function Review({
                     Preconditions
                     <input className="field" value={d.preconditions} onChange={(e) => update(d.key, { preconditions: e.target.value }, "preconditions")} />
                   </label>
-                  <label className="full">
-                    Goal (what the browser agent does)
-                    <textarea
-                      className="field"
-                      value={d.navigation_goal}
-                      onChange={(e) => update(d.key, { navigation_goal: e.target.value }, "navigation_goal")}
-                    />
-                  </label>
-                  <label className="full">
-                    Expected result (what it must see)
-                    <textarea
-                      className="field"
-                      value={d.expected_observable_assertion}
-                      onChange={(e) => update(d.key, { expected_observable_assertion: e.target.value }, "expected_observable_assertion")}
-                    />
-                  </label>
+                  {mode !== "db_only" ? (
+                    <>
+                      <label className="full">
+                        Goal (what the browser agent does)
+                        <textarea
+                          className="field"
+                          value={d.navigation_goal}
+                          onChange={(e) => update(d.key, { navigation_goal: e.target.value }, "navigation_goal")}
+                        />
+                      </label>
+                      <label className="full">
+                        Expected result (what it must see)
+                        <textarea
+                          className="field"
+                          value={d.expected_observable_assertion}
+                          onChange={(e) => update(d.key, { expected_observable_assertion: e.target.value }, "expected_observable_assertion")}
+                        />
+                      </label>
+                    </>
+                  ) : (
+                    <p className="hint full m-0">
+                      DB-only mode skips the browser — only the read-only SQL checks below will run.
+                    </p>
+                  )}
+                  {mode !== "ui" && (
+                    <div className="db-checks-sec full">
+                      <div className="db-checks-head">
+                        <div>
+                          <div className="text-[14px] font-semibold text-ink">Database checks (read-only SELECT)</div>
+                          <p className="hint m-0">
+                            Read-only SELECT / WITH only. Bound params available: <code>:login_username</code>,{" "}
+                            <code>:persona</code>, <code>:test_id</code>.
+                          </p>
+                        </div>
+                        <button type="button" className="ghost sm" disabled={locked} onClick={() => addDbCheck(d.key)}>
+                          <Icon name="plus" size={14} /> Add DB check
+                        </button>
+                      </div>
+                      {dbChecks.length === 0 && (
+                        <div className="hint m-0 text-warn">Add at least one DB check to run database verification.</div>
+                      )}
+                      {dbChecks.map((chk, ci) => (
+                        <div key={ci} className="db-check-card">
+                          <div className="db-check-card-head">
+                            <span className="text-[13px] font-semibold text-ink">DB check #{ci + 1}</span>
+                            <button
+                              type="button"
+                              className="ghost sm danger"
+                              aria-label={`Remove DB check ${ci + 1}`}
+                              disabled={locked}
+                              onClick={() => removeDbCheck(d.key, ci)}
+                            >
+                              <Icon name="trash" size={14} /> Remove
+                            </button>
+                          </div>
+                          <div className="db-check-grid">
+                            <label>
+                              Label
+                              <input
+                                className="field"
+                                placeholder="e.g. Order created with PAID status"
+                                value={chk.label}
+                                onChange={(e) => updateDbCheck(d.key, ci, { label: e.target.value }, "label")}
+                              />
+                            </label>
+                            <label>
+                              Assertion type
+                              <select
+                                className="field"
+                                value={chk.assertion_type}
+                                onChange={(e) => {
+                                  const nextType = e.target.value as DbAssertionType;
+                                  const patch: Partial<DbCheckSpec> = { assertion_type: nextType };
+                                  if (nextType === "row_count") {
+                                    if (!chk.operator) patch.operator = ">=";
+                                    if (chk.expected === null || chk.expected === undefined || chk.expected === "") {
+                                      patch.expected = "1";
+                                    }
+                                  } else if (nextType === "no_rows") {
+                                    patch.column = null;
+                                    patch.expected = null;
+                                  } else if (nextType === "not_null") {
+                                    patch.expected = null;
+                                  }
+                                  updateDbCheck(d.key, ci, patch);
+                                }}
+                              >
+                                {DB_ASSERTION_TYPES.map(([val, lbl]) => (
+                                  <option key={val} value={val}>
+                                    {lbl}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            {needsOperator(chk.assertion_type) && (
+                              <label>
+                                Operator
+                                <select
+                                  className="field"
+                                  value={chk.operator}
+                                  onChange={(e) =>
+                                    updateDbCheck(d.key, ci, { operator: e.target.value as DbCompareOperator })
+                                  }
+                                >
+                                  {DB_OPERATORS.map((op) => (
+                                    <option key={op} value={op}>
+                                      {op}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
+                            {needsColumn(chk.assertion_type) && (
+                              <label>
+                                Column
+                                <input
+                                  className="field"
+                                  placeholder="e.g. status"
+                                  value={chk.column ?? ""}
+                                  onChange={(e) => updateDbCheck(d.key, ci, { column: e.target.value }, "column")}
+                                />
+                              </label>
+                            )}
+                            {needsExpected(chk.assertion_type) && (
+                              <label>
+                                Expected
+                                <input
+                                  className="field"
+                                  placeholder={chk.assertion_type === "row_count" ? "e.g. 1" : "e.g. PAID"}
+                                  value={chk.expected ?? ""}
+                                  onChange={(e) => updateDbCheck(d.key, ci, { expected: e.target.value }, "expected")}
+                                />
+                              </label>
+                            )}
+                          </div>
+                          <label>
+                            SQL query (SELECT only)
+                            <textarea
+                              className="field db-sql-field"
+                              placeholder="SELECT status, total FROM orders WHERE email = :login_username ORDER BY id DESC LIMIT 1"
+                              value={chk.query}
+                              onChange={(e) => updateDbCheck(d.key, ci, { query: e.target.value }, "query")}
+                            />
+                          </label>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {d.review_note && <p className="full m-0 text-[13.5px] text-mute">Reviewer: {d.review_note}</p>}
                   <div className="ed-acts">
                     <button type="button" className="primary" onClick={() => setOpen(null)}>

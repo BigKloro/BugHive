@@ -1,7 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
-import type { GoogleSheetsStatus, ModelPairing, ProviderCatalog, RetrievalMode, SearchResponse, SiteMemoryOrigin } from "@/types/api";
+import type {
+  DbProfilePublic,
+  GoogleSheetsStatus,
+  ModelPairing,
+  ProviderCatalog,
+  RetrievalMode,
+  SearchResponse,
+  SiteMemoryOrigin,
+} from "@/types/api";
 import { api } from "@/lib/api";
 import ModelPairingPicker from "@/components/ModelPairingPicker";
 import { BarNote, errorMessage, Icon, PageFrame, Pill, prefs, Segmented } from "@/components/ui";
@@ -23,11 +31,12 @@ interface Props {
   catalog: ProviderCatalog | null;
   qdrantPoints: number | null;
   googleSheets: GoogleSheetsStatus | null;
+  dbProfiles: DbProfilePublic[];
   googleJustConnected?: boolean;
   onIndexed: () => void;
 }
 
-export default function Settings({ catalog, qdrantPoints, googleSheets, googleJustConnected, onIndexed }: Props) {
+export default function Settings({ catalog, qdrantPoints, googleSheets, dbProfiles, googleJustConnected, onIndexed }: Props) {
   const [theme, setThemeState] = useState<Theme>(readTheme);
   const [pairing, setPairingState] = useState<ModelPairing | null>(() => (catalog ? prefs.defaultPairing(catalog.default_pairing) : null));
   const effectivePairing = pairing ?? (catalog ? prefs.defaultPairing(catalog.default_pairing) : null);
@@ -251,6 +260,34 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, googleJu
             )}
           </div>
         </div>
+      </div>
+
+      <h2 className="h2">Database verification profiles</h2>
+      <p className="hint">
+        Read-only PostgreSQL and SQLite targets configured in backend <code>.env</code>. Credentials stay on the server and are never exposed.
+      </p>
+      <div className="rows">
+        {dbProfiles.length === 0 ? (
+          <div className="row">
+            <div>
+              <span className="t">No database profiles configured</span>
+              <span className="d">
+                Set <code>DB_PROFILES_JSON</code> or <code>DB_PROFILE_&lt;NAME&gt;_URL</code> in backend <code>.env</code>, or enter a transient read-only DSN on the Execute step.
+              </span>
+            </div>
+            <Pill icon="minus">Not configured</Pill>
+          </div>
+        ) : (
+          dbProfiles.map((p) => (
+            <div key={p.name} className="row">
+              <div className="min-w-0">
+                <span className="t">{p.name}</span>
+                <span className="d mono break-all">{p.masked_target}</span>
+              </div>
+              <Pill tone="acc">{p.engine}</Pill>
+            </div>
+          ))
+        )}
       </div>
 
       <h2 className="h2">Site memory</h2>
