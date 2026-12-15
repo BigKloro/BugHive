@@ -22,10 +22,13 @@ from app.browser.api_logs import (
     redact_payload_excerpt,
     redact_url_path_and_query,
 )
-from app.browser.guardrails import mask_sensitive_text, validate_allowed_url
+from app.browser.guardrails import (
+    is_readonly_request_allowed,
+    mask_sensitive_text,
+    validate_allowed_url,
+)
 
 API_TIMEOUT_S = 15.0
-READ_ONLY_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
 def _sub(value: Any, placeholders: dict[str, str]) -> Any:
@@ -81,13 +84,15 @@ async def run_api_checks(
                 blocker = blocker or kind
                 results.append(res)
                 continue
-            if readonly and method not in READ_ONLY_METHODS:
+            body = _sub(spec.json_body, ph)
+            if readonly and not is_readonly_request_allowed(
+                method, url, json.dumps(body) if body is not None else None
+            ):
                 kind, res = _fail(spec, check_id, "api_request_error", f"{method} blocked by read-only mode.")
                 blocker = blocker or kind
                 results.append(res)
                 continue
 
-            body = _sub(spec.json_body, ph)
             t0 = time.perf_counter()
             try:
                 resp = await client.request(

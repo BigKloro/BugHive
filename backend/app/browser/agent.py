@@ -43,6 +43,7 @@ from app.browser.guardrails import (
     check_fill_form_safety,
     check_payment_safety,
     clamp_max_steps,
+    is_readonly_request_allowed,
     mask_sensitive_text,
     sanitize_captured_vars,
     validate_allowed_url,
@@ -116,20 +117,11 @@ _STATIC_ASSET_EXTS = (
 _NETWORK_RESOURCE_TYPES = frozenset({"xhr", "fetch", "document"})
 _ROLE_PASSWORD_RE = re.compile(r"^__ROLE_PASSWORD:(.+)__$")
 _LOGOUT_LABEL_RE = re.compile(r"log\s*-?\s*out|sign\s*-?\s*out|keluar", re.IGNORECASE)
-_READONLY_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-_READONLY_AUTH_PATH_RE = re.compile(
-    r"(?:^|/)(?:login|signin|sign-in|auth|token|session|oauth|logout|signout)(?:/|$)",
-    re.IGNORECASE,
-)
-
-
-def is_readonly_request_allowed(method: str, url: str) -> bool:
-    """Return True if an HTTP request is permitted under Read-Only Mode."""
-    m = (method or "GET").upper()
-    if m in _READONLY_SAFE_METHODS:
-        return True
-    parsed = urlparse(url or "")
-    return bool(_READONLY_AUTH_PATH_RE.search(parsed.path or ""))
+def _post_data(req: Any) -> str | None:
+    try:
+        return req.post_data
+    except (UnicodeDecodeError, PlaywrightError):  # binary body: never a GraphQL read
+        return None
 
 
 def list_fixture_names(fixtures_dir: str | None) -> list[str]:
@@ -486,7 +478,9 @@ class PlaywrightBrowserAgent:
                 if not validate_allowed_url(req_url, allowed_hosts):
                     await route.abort("blockedbyclient")
                     return
-                if request.readonly_mode and not is_readonly_request_allowed(route.request.method, req_url):
+                if request.readonly_mode and not is_readonly_request_allowed(
+                    route.request.method, req_url, _post_data(route.request)
+                ):
                     method = (route.request.method or "POST").upper()
                     path = urlparse(req_url).path or "/"
                     entry = f"BLOCKED(read-only) {method} {path}"

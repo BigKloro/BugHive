@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from collections.abc import Iterable
@@ -240,3 +241,51 @@ def sanitize_captured_vars(raw: dict[str, Any] | None, secrets: Iterable[str] = 
         if len(out) >= MAX_CAPTURED_VARS:
             break
     return out
+
+
+# Read-only mode: block every write except logging in/out and GraphQL queries.
+_READONLY_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# The LAST path segment must be an auth verb (`/api/auth/login`, `/oauth/token`), so
+# `/auth/users/12/delete` no longer slips through because some segment says "auth".
+_READONLY_AUTH_LAST_SEGMENTS = frozenset(
+    {"login", "signin", "sign-in", "logout", "signout", "sign-out", "authenticate", "token",
+     "refresh", "session", "sessions"}
+)
+# ...unless the path is about money or orders (`/api/payment/token` tokenizes a card).
+_READONLY_WRITE_SEGMENTS = frozenset(
+    {"payment", "payments", "pay", "card", "cards", "checkout", "order", "orders", "transfer",
+     "transfers", "transaction", "transactions"}
+)
+_GRAPHQL_LAST_SEGMENTS = frozenset({"graphql", "gql"})
+_GQL_STRINGS_RE = re.compile(r'"""(?:.|\n)*?"""|"(?:\\.|[^"\\])*"|#[^\n]*')
+_GQL_WRITE_OP_RE = re.compile(r"(?:^|[\s}])(?:mutation|subscription)\b", re.IGNORECASE)
+
+
+def _graphql_is_query_only(body: str | None) -> bool:
+    """True iff every operation in a GraphQL POST body is a query (persisted/unknown -> False)."""
+    try:
+        payload = json.loads(body or "")
+    except ValueError:
+        return False
+    ops = payload if isinstance(payload, list) else [payload]
+    if not ops:
+        return False
+    for op in ops:
+        query = op.get("query") if isinstance(op, dict) else None
+        if not isinstance(query, str) or not query.strip():
+            return False  # persisted query hash: cannot prove it is a read
+        if _GQL_WRITE_OP_RE.search(_GQL_STRINGS_RE.sub(" ", query)):
+            return False
+    return True
+
+
+def is_readonly_request_allowed(method: str, url: str, body: str | None = None) -> bool:
+    """Return True if an HTTP request is permitted under Read-Only Mode."""
+    if (method or "GET").upper() in _READONLY_SAFE_METHODS:
+        return True
+    segments = [seg.lower() for seg in (urlparse(url or "").path or "").split("/") if seg]
+    if not segments:
+        return False
+    if segments[-1] in _GRAPHQL_LAST_SEGMENTS:
+        return _graphql_is_query_only(body)
+    return segments[-1] in _READONLY_AUTH_LAST_SEGMENTS and not (set(segments) & _READONLY_WRITE_SEGMENTS)
