@@ -145,7 +145,7 @@ export function rosterCards(view: SwarmView, pairing: ModelPairing): AgentCard[]
     ? runners.map((a) => view.agents[a])
     : [placeholder("browser-runner-1", "Browser Runner", tag("browser_model"))];
   const dbVerifiers = Object.keys(view.agents)
-    .filter((a) => a.startsWith("db-verifier-"))
+    .filter((a) => a.startsWith("db-verifier-") || a.startsWith("api-verifier-"))
     .sort()
     .map((a) => view.agents[a]);
   const signoff =

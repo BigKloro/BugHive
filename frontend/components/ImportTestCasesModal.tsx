@@ -1099,7 +1099,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                               type="password"
                               autoComplete="new-password"
                               aria-describedby="imp-db-dsn-hint"
-                              placeholder="postgresql://readonly@host:5432/db or sqlite:///path/to/app.db"
+                              placeholder="postgresql://, mysql://, mssql://readonly@host/db or sqlite:///app.db"
                               disabled={committing !== null}
                               value={dbDsn}
                               onChange={(e) => setDbDsn(e.target.value)}

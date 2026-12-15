@@ -487,6 +487,7 @@ function outcomeExtra(res: BrowserCompletedData): string {
   const dbPassed = res.db_check_results?.filter((c) => c.passed).length ?? 0;
   const apiCount = res.api_check_results?.length ?? 0;
   const apiPassed = res.api_check_results?.filter((c) => c.passed).length ?? 0;
+  if (res.worker_name.startsWith("api-verifier")) return ` · ${apiPassed}/${apiCount} API`;
   if (res.steps_taken === 0 && (dbCount > 0 || res.worker_name.startsWith("db-verifier")) && apiCount === 0) {
     return dbCount > 0 ? ` · ${dbPassed}/${dbCount} DB` : " · DB";
   }
@@ -678,6 +679,7 @@ export default function Execute({
   const [readonlyMode, setReadonlyMode] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [apiToken, setApiToken] = useState("");
   const [roleCreds, setRoleCreds] = useState<Record<string, { username: string; password: string }>>({});
   const [extraRoles, setExtraRoles] = useState<string[]>([]);
   const [newRole, setNewRole] = useState("");
@@ -904,7 +906,10 @@ export default function Execute({
     [selectedCaseIds, approvedById],
   );
 
-  const needsDb = selectedCases.some((t) => (t.execution_mode ?? "ui") !== "ui" || (t.db_checks?.length ?? 0) > 0);
+  const needsDb = selectedCases.some(
+    (t) => ["ui_db", "db_only"].includes(t.execution_mode ?? "ui") || (t.db_checks?.length ?? 0) > 0,
+  );
+  const hasApiOnly = selectedCases.some((t) => t.execution_mode === "api_only");
   const allDbOnly =
     selectedCases.length > 0 && selectedCases.every((t) => (t.execution_mode ?? "ui") === "db_only");
 
@@ -912,7 +917,7 @@ export default function Execute({
     () => [
       ...new Set(
         selectedCases
-          .filter((t) => (t.execution_mode ?? "ui") !== "db_only")
+          .filter((t) => !["db_only", "api_only"].includes(t.execution_mode ?? "ui"))
           .map((t) => t.persona.trim())
           .filter(Boolean),
       ),
@@ -1070,6 +1075,7 @@ export default function Execute({
     };
     if (username.trim()) req.login_username = username.trim();
     if (password) req.login_password = password;
+    if (apiToken) req.api_token = apiToken;
     const roleCredentials = roleRows.flatMap((role) => {
       const c = roleCreds[role];
       return c?.username.trim() ? [{ role, username: c.username.trim(), password: c.password }] : [];
@@ -1081,6 +1087,7 @@ export default function Execute({
       req.db_profile = dbProfile;
     }
     setPassword(""); // runtime only: never kept after the request is sent
+    setApiToken("");
     setRoleCreds((prev) =>
       Object.fromEntries(Object.entries(prev).map(([k, v]) => [k, { ...v, password: "" }])),
     ); // role passwords are runtime only too
@@ -1159,7 +1166,7 @@ export default function Execute({
             type="password"
             autoComplete="new-password"
             aria-describedby="ex-db-dsn-hint"
-            placeholder="postgresql://readonly@host:5432/db or sqlite:///path/to/app.db"
+            placeholder="postgresql://, mysql://, mssql://readonly@host/db or sqlite:///app.db"
             value={dbDsn}
             onChange={(e) => {
               setDbDsn(e.target.value);
@@ -1702,6 +1709,27 @@ export default function Execute({
               onChange={(e) => setPassword(e.target.value)}
             />
           </div>
+          {hasApiOnly && (
+            <div className="row">
+              <div>
+                <label className="t" htmlFor="ex-api-token">
+                  API token
+                </label>
+                <span className="d" id="ex-api-token-hint">
+                  Fills {"{{api_token}}"} in API-only checks. Runtime only, redacted in evidence.
+                </span>
+              </div>
+              <input
+                id="ex-api-token"
+                className="field sm:w-64"
+                type="password"
+                autoComplete="off"
+                aria-describedby="ex-api-token-hint"
+                value={apiToken}
+                onChange={(e) => setApiToken(e.target.value)}
+              />
+            </div>
+          )}
           <details className="py-2" open={roleRows.length > 1 || undefined}>
             <summary className="flex min-h-9 cursor-pointer items-center font-medium text-acc">
               Role logins ({roleRows.length})

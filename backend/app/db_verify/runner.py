@@ -10,6 +10,7 @@ from contextlib import suppress
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import unquote, urlparse
 
 from app.db_verify.guardrails import (
     DB_STATEMENT_TIMEOUT_MS,
@@ -400,6 +401,74 @@ def _connect_postgres_readonly(
         ) from exc
 
 
+def _dsn_parts(dsn: str) -> dict[str, Any]:
+    parsed = urlparse(dsn.strip())
+    return {
+        "host": parsed.hostname or "",
+        "port": parsed.port,
+        "user": unquote(parsed.username or ""),
+        "password": unquote(parsed.password or ""),
+        "database": unquote(parsed.path.lstrip("/")),
+    }
+
+
+def _connect_mysql_readonly(dsn: str, *, masked_target: str) -> Any:
+    try:
+        import pymysql
+    except ImportError as exc:
+        raise DbConnectionError(
+            "MySQL driver 'pymysql' is not installed. Install with `pip install pymysql`.",
+            masked_target=masked_target,
+        ) from exc
+    p = _dsn_parts(dsn)
+    try:
+        return pymysql.connect(
+            host=p["host"],
+            port=p["port"] or 3306,
+            user=p["user"],
+            password=p["password"],
+            database=p["database"] or None,
+            connect_timeout=5,
+            autocommit=True,
+            init_command=(
+                "SET SESSION TRANSACTION READ ONLY, "
+                f"SESSION max_execution_time={DB_STATEMENT_TIMEOUT_MS}"
+            ),
+        )
+    except Exception as exc:
+        raise DbConnectionError(
+            _sanitize_db_error(exc, dsn, masked_target), masked_target=masked_target
+        ) from exc
+
+
+def _connect_mssql_readonly(dsn: str, *, masked_target: str) -> Any:
+    try:
+        import pymssql
+    except ImportError as exc:
+        raise DbConnectionError(
+            "SQL Server driver 'pymssql' is not installed. Install with `pip install pymssql`.",
+            masked_target=masked_target,
+        ) from exc
+    p = _dsn_parts(dsn)
+    try:
+        # ponytail: pymssql has no ApplicationIntent=ReadOnly; writes are blocked by the SQL
+        # guardrail and every query is rolled back (autocommit off). Use pyodbc for AG read replicas.
+        return pymssql.connect(
+            server=p["host"],
+            port=str(p["port"] or 1433),
+            user=p["user"],
+            password=p["password"],
+            database=p["database"] or "",
+            login_timeout=5,
+            timeout=max(1, DB_STATEMENT_TIMEOUT_MS // 1000),
+            autocommit=False,
+        )
+    except Exception as exc:
+        raise DbConnectionError(
+            _sanitize_db_error(exc, dsn, masked_target), masked_target=masked_target
+        ) from exc
+
+
 def _open_readonly_connection(
     dsn: str,
     *,
@@ -411,6 +480,10 @@ def _open_readonly_connection(
         return _connect_sqlite_readonly(
             dsn, masked_target=masked_target, project_root=project_root
         )
+    if engine == "mysql":
+        return _connect_mysql_readonly(dsn, masked_target=masked_target)
+    if engine == "mssql":
+        return _connect_mssql_readonly(dsn, masked_target=masked_target)
     return _connect_postgres_readonly(dsn, masked_target=masked_target)
 
 
@@ -446,6 +519,8 @@ def _execute_query_rows(
                 cur.execute(pg_sql)
             columns = [desc[0] for desc in (cur.description or ())]
             fetched = cur.fetchmany(MAX_DB_ROWS + 1)
+        if engine == "mssql":
+            conn.rollback()  # never keep anything a SELECT might have touched
 
     rows: list[dict[str, Any]] = []
     for row in fetched:

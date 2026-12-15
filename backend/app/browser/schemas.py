@@ -41,6 +41,7 @@ FailureReason = Literal[
     "db_connection_error",
     "db_query_blocked",
     "session_collision",
+    "api_request_error",
 ]
 
 

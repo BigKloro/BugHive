@@ -6,8 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-ExecutionMode = Literal["ui", "ui_db", "db_only"]
-DbEngine = Literal["sqlite", "postgresql"]
+ExecutionMode = Literal["ui", "ui_db", "db_only", "api_only"]
+DbEngine = Literal["sqlite", "postgresql", "mssql", "mysql"]
 DbAssertionType = Literal["row_count", "field_equals", "field_contains", "not_null", "no_rows"]
 DbCompareOperator = Literal["==", "!=", ">=", "<=", ">", "<"]
 

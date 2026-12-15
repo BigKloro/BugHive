@@ -37,8 +37,8 @@ export interface GoogleSheetsStatus {
   can_import?: boolean;
 }
 
-export type ExecutionMode = "ui" | "ui_db" | "db_only";
-export type DbEngine = "sqlite" | "postgresql";
+export type ExecutionMode = "ui" | "ui_db" | "db_only" | "api_only";
+export type DbEngine = "sqlite" | "postgresql" | "mssql" | "mysql";
 export type DbAssertionType = "row_count" | "field_equals" | "field_contains" | "not_null" | "no_rows";
 export type DbCompareOperator = "==" | "!=" | ">=" | "<=" | ">" | "<";
 
@@ -69,7 +69,7 @@ export interface DbCheckResult {
 }
 
 export type ApiMethodFilter = "ANY" | "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-export type ApiJsonOperator = "equals" | "contains" | "exists" | "not_null";
+export type ApiJsonOperator = "equals" | "contains" | "exists" | "not_exists" | "not_null";
 
 export interface ApiLogEntry {
   step_number: number;
@@ -94,6 +94,10 @@ export interface ApiCheckSpec {
   json_path?: string | null;
   operator: ApiJsonOperator;
   expected_value?: string | null;
+  // api_only request fields
+  headers?: Record<string, string>;
+  query_params?: Record<string, string>;
+  json_body?: unknown;
 }
 
 export interface ApiCheckResult {
@@ -531,6 +535,7 @@ export interface ExecuteRequest {
   role_credentials?: { role: string; username: string; password: string }[];
   db_profile?: string;
   db_dsn?: string;
+  api_token?: string;
 }
 
 // ---- Knowledge base ----

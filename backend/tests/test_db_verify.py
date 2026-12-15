@@ -221,7 +221,7 @@ class TestDsnAndParams:
         [
             "",
             "   ",
-            "mysql://user:pass@localhost:3306/app",
+            "oracle://user:pass@localhost:1521/app",
             "http://example.com/demo.sqlite",
             "https://example.com/db",
             "sqlite:///",
@@ -396,7 +396,7 @@ class TestSqliteRunner:
         assert missing_res.engine == "sqlite"
         assert "not found" in missing_res.detail.lower()
 
-        bad_scheme = test_db_connection("mysql://u:secret@host/db")
+        bad_scheme = test_db_connection("oracle://u:secret@host/db")
         assert bad_scheme.ok is False
         assert bad_scheme.engine is None
         assert "secret" not in bad_scheme.detail
@@ -790,7 +790,7 @@ class TestSettingsDbProfiles:
             "postgresql://readonly:EnvSecretPw99@staging.internal:5432/app?sslmode=require",
         )
         monkeypatch.setenv("DB_PROFILE_BLANK_URL", "   ")
-        monkeypatch.setenv("DB_PROFILE_INVALID_URL", "mysql://user:pw@localhost/bad")
+        monkeypatch.setenv("DB_PROFILE_INVALID_URL", "oracle://user:pw@localhost/bad")
 
         settings = Settings(
             _env_file=None,
