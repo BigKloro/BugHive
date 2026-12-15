@@ -17,6 +17,7 @@ const DIM_LABELS: Record<string, string> = {
   edge_boundary: "Edge / boundary",
   negative_auth: "Negative / auth",
   manual: "Manual",
+  imported: "Imported",
 };
 
 type Draft = TestCaseInput & { key: string };
@@ -69,6 +70,7 @@ interface Props {
   onPatchNotes: (notes: SpecNote[]) => Promise<boolean>;
   onRequestRegenerate: (tc: TestCase) => void;
   onExportSheet: (format: "xlsx" | "csv") => Promise<void> | void;
+  onOpenImport: () => void;
   onContinue: () => void;
 }
 
@@ -85,6 +87,7 @@ export default function Review({
   onPatchNotes,
   onRequestRegenerate,
   onExportSheet,
+  onOpenImport,
   onContinue,
 }: Props) {
   const history = useHistory<Draft[]>(() => testCases.map(toDraft));
@@ -344,6 +347,12 @@ export default function Review({
     if (await flush()) onContinue();
   };
 
+  const handleOpenImport = async () => {
+    if (notesTimer.current) await flushNotes();
+    if (timer.current) await flush();
+    onOpenImport();
+  };
+
   return (
     <PageFrame
       label="Step 3 of 5"
@@ -409,6 +418,15 @@ export default function Review({
           </button>
         </div>
         <span className="toolbar-sep" aria-hidden="true" />
+        <button
+          type="button"
+          className="ghost sm"
+          disabled={locked}
+          onClick={() => void handleOpenImport()}
+        >
+          <Icon name="upload" size={14} />
+          Import
+        </button>
         <button
           type="button"
           className="ghost sm"

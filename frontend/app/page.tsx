@@ -18,6 +18,7 @@ import { applyEvent, emptyView, SIGNOFF_AGENT, viewFromRun, type SwarmView } fro
 import { errorMessage, Icon, PageFrame, prefs } from "@/components/ui";
 import Sidebar, { type StepNavItem } from "@/components/Sidebar";
 import HiveDrawer from "@/components/HiveDrawer";
+import ImportTestCasesModal from "@/components/ImportTestCasesModal";
 import NewRun from "@/components/steps/NewRun";
 import Scope from "@/components/steps/Scope";
 import Generate from "@/components/steps/Generate";
@@ -35,7 +36,7 @@ type Live = { runId: string; kind: "generate" | "execute"; since: number; ctrl: 
 const STEPS = ["Scope", "Generate", "Review", "Execute", "Sign-off"] as const;
 const LOCK_WHY: Record<number, string> = {
   2: "Locked: set the scope and generate first",
-  3: "Locked: generate test cases first",
+  3: "Locked: generate or import test cases first",
   4: "Locked: approve at least one case first",
   5: "Locked: run the tests first",
 };
@@ -110,11 +111,13 @@ export default function Workspace() {
   const [stopped, setStopped] = useState<string | null>(null);
   const [genCount, setGenCount] = useState(0);
   const [regenCount, setRegenCount] = useState(0);
+  const [importCount, setImportCount] = useState(0);
   const [busy, setBusy] = useState<"create" | "signoff" | "delete" | null>(null);
   const [exportingSheet, setExportingSheet] = useState<"xlsx" | "csv" | null>(null);
   const [regenTarget, setRegenTarget] = useState<{ runId: string; tc: TestCase } | null>(null);
   const [regenInstruction, setRegenInstruction] = useState("");
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hiveOpen, setHiveOpen] = useState(false);
   const [sideOpen, setSideOpen] = useState(false);
@@ -127,6 +130,7 @@ export default function Workspace() {
   const menuBtn = useRef<HTMLButtonElement>(null);
   const regenInputRef = useRef<HTMLTextAreaElement>(null);
   const regenReturnFocusRef = useRef<HTMLElement | null>(null);
+  const importReturnFocusRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     runRef.current = run;
   }, [run]);
@@ -156,6 +160,7 @@ export default function Workspace() {
     api.providers().then(setCatalog, () => undefined);
     const onHash = () => {
       setSideOpen(false);
+      setImportOpen(false);
       setError(null);
     };
     window.addEventListener("hashchange", onHash);
@@ -263,15 +268,37 @@ export default function Workspace() {
     void stream(current, "generate", [], (signal) => api.generate(current.id, onStreamEvent, signal), emptyView());
   };
 
-  const execute = (current: Run, req: ExecuteRequest) => {
+  const execute = (current: Run, req: ExecuteRequest, sourceView: SwarmView = view) => {
     if (live) return;
     const ids = new Set(req.test_case_ids ?? []);
     const base: SwarmView = {
-      ...view,
-      steps: view.steps.filter((s) => !ids.has(s.test_case_id)),
-      results: Object.fromEntries(Object.entries(view.results).filter(([k]) => !ids.has(k))),
+      ...sourceView,
+      steps: sourceView.steps.filter((s) => !ids.has(s.test_case_id)),
+      results: Object.fromEntries(Object.entries(sourceView.results).filter(([k]) => !ids.has(k))),
     };
     void stream(current, "execute", [...ids], (signal) => api.execute(current.id, req, onStreamEvent, signal), base);
+  };
+
+  const openImport = () => {
+    if (live || busy) return;
+    importReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setImportOpen(true);
+  };
+
+  const onImportCommitted = (updatedRun: Run, nextAction: "review" | "execute", execReq?: ExecuteRequest) => {
+    importReturnFocusRef.current = null;
+    showRun(updatedRun);
+    setImportCount((n) => n + 1);
+    setImportOpen(false);
+    void refreshRuns();
+    if (nextAction === "review") {
+      go(`#/run/${updatedRun.id}/3`);
+      setAnnounce("Imported test cases ready for review");
+    } else if (execReq) {
+      go(`#/run/${updatedRun.id}/4`);
+      setAnnounce("Imported test cases — starting execution");
+      execute(updatedRun, execReq, viewFromRun(updatedRun));
+    }
   };
 
   // ---- other actions ----
@@ -394,6 +421,7 @@ export default function Workspace() {
   // Return focus once main is no longer inert (after the close renders).
   const hiveWasOpen = useRef(false);
   const regenWasOpen = useRef(false);
+  const importWasOpen = useRef(false);
   const restoreMenu = useRef(false);
   useEffect(() => {
     if (!sideOpen && restoreMenu.current) {
@@ -415,13 +443,22 @@ export default function Workspace() {
     regenWasOpen.current = regenTarget !== null;
   }, [regenTarget]);
   useEffect(() => {
-    if (!regenTarget) return;
+    if (!importOpen && importWasOpen.current) {
+      importReturnFocusRef.current?.focus();
+      importReturnFocusRef.current = null;
+    }
+    importWasOpen.current = importOpen;
+  }, [importOpen]);
+  useEffect(() => {
+    if (!regenTarget && !importOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !regeneratingId) setRegenTarget(null);
+      if (e.key !== "Escape") return;
+      if (regenTarget && !regeneratingId) setRegenTarget(null);
+      else if (importOpen) setImportOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [regenTarget, regeneratingId]);
+  }, [regenTarget, regeneratingId, importOpen]);
   useEffect(() => {
     if (!sideOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -450,7 +487,7 @@ export default function Workspace() {
   const liveRuns: Record<string, Live["kind"]> = live ? { [live.runId]: live.kind } : {};
   const mineLive = current && live?.runId === current.id ? live : null;
   const wide = step !== null && step >= 3;
-  const modalOpen = regenTarget !== null;
+  const modalOpen = regenTarget !== null || importOpen;
 
   // Keep the URL honest when the requested step is locked or missing.
   useEffect(() => {
@@ -501,6 +538,7 @@ export default function Workspace() {
           {...errorProps}
           onPatch={(f) => patchRun(current, f)}
           onIndexed={() => void refreshHealth()}
+          onOpenImport={openImport}
           onGenerate={() => generate(current)}
           onDelete={() => deleteRun(current)}
         />
@@ -522,7 +560,7 @@ export default function Workspace() {
     else if (step === 3)
       content = (
         <Review
-          key={`${key}:${genCount}:${regenCount}`}
+          key={`${key}:${genCount}:${regenCount}:${importCount}`}
           testCases={current.test_cases}
           requirements={current.requirements}
           specNotes={current.spec_notes ?? []}
@@ -534,6 +572,7 @@ export default function Workspace() {
           onPatchNotes={(notes) => patchRun(current, { spec_notes: notes })}
           onRequestRegenerate={(tc) => openRegenerate(current.id, tc)}
           onExportSheet={(format) => exportSheet(current, format)}
+          onOpenImport={openImport}
           onContinue={() => go(`#/run/${current.id}/4`)}
         />
       );
@@ -722,6 +761,16 @@ export default function Workspace() {
             </div>
           </div>
         </>
+      )}
+
+      {importOpen && current && (
+        <ImportTestCasesModal
+          key={current.id}
+          run={current}
+          googleSheets={health?.google_sheets ?? null}
+          onClose={() => setImportOpen(false)}
+          onCommitted={onImportCommitted}
+        />
       )}
 
       <div className="sr" aria-live="polite">
