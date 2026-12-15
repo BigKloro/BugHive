@@ -164,6 +164,7 @@ GOAL-DRIVEN ADAPTIVE EXECUTION (flexibility on the PATH):
 - Loading / SPA delays: if `Loading Indicators` are shown or a transition is pending, use `action="wait"` (text_value in ms, e.g. "1500"). Use `press_key` ("Tab" or "Enter") for blur-triggered validations or keyboard submits, and `dblclick` for table rows that open on double-click.
 - Record `deviation_note` whenever you observe material UI drift from the test wording (e.g., button labeled differently, disabled button instead of inline error text, unexpected HTTP 4xx/5xx side effect) so QA/BA reviewers see the caveat.
 - Switching accounts mid-test (e.g., maker then approver): log out via the app's own logout control, or emit `action="reset_session"` (clears cookies/storage and reopens the start URL), then log in as the other role.
+- Duplicate-data discipline (staging drafts often cannot be deleted): reuse existing test records when the preconditions allow; when a submit fails validation, fix the invalid fields in place instead of starting a new draft; after 2 failed submit attempts stop creating records and report the outcome.
 - Optionally record concise `goal_progress` (e.g., "Filled login form; submitting").
 
 STRICT ORACLE & TRIAGE (zero rationalization on the VERDICT):
@@ -1340,6 +1341,7 @@ class PlaywrightBrowserAgent:
             "test_case_id": request.test_case_id,
             "test_id": request.test_id,
             "worker_name": request.worker_name,
+            "max_steps": clamp_max_steps(request.max_steps),
             **rec.model_dump(mode="json"),
         }
 

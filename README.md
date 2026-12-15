@@ -39,7 +39,7 @@ If the LLM call for the executive summary fails, the report falls back to a plai
 
 The browser agent is driven by an LLM, so every run is limited:
 
-- **Step cap.** A run stops after 15 steps.
+- **Step cap.** A run stops after 15 steps by default; long forms can raise it per run to 25 or 40 (hard ceiling 40).
 - **Loop detection.** The run is aborted if the agent repeats the same action on the same page state.
 - **Host allowlist.** The browser may only load pages and resources from the target URL's host, plus any extra hosts you explicitly allow for that run. All other requests are blocked.
 - **No payments.** The agent refuses to type anything that looks like a valid card number, fill payment fields (card number, CVV, IBAN and similar), or click buttons like "Pay now".

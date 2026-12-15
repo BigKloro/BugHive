@@ -1,6 +1,6 @@
 """Safety guardrails enforced on every Playwright Browser Agent run.
 
-- Hard max step cap (15)
+- Step budget: default 15, per-run override up to a hard ceiling of 40
 - Dynamic per-run host allowlist derived from target URL origin (+ explicit user extras)
 - Real payment & Luhn-validated credit-card interaction blocking
 - Prompt-injection isolation via <untrusted_page_data> delimiters
@@ -18,7 +18,8 @@ from urllib.parse import urlparse
 
 from app.browser.schemas import ActionType, InteractiveElement
 
-MAX_STEP_CAP = 15
+DEFAULT_MAX_STEPS = 15
+MAX_STEP_CAP = 40  # hard ceiling for long multi-screen forms (user-approved 2026-12-15)
 REDACTED_PASSWORD_TOKEN = "[REDACTED]"
 
 _DELIMITER_TAG_RE = re.compile(r"</?\s*untrusted_page_data\s*>", re.IGNORECASE)
@@ -36,7 +37,7 @@ _PAYMENT_SUBMIT_RE = re.compile(
 
 
 def clamp_max_steps(requested_max_steps: int, cap: int = MAX_STEP_CAP) -> int:
-    """Clamp requested step budget to [1, MAX_STEP_CAP]."""
+    """Clamp requested step budget to [1, MAX_STEP_CAP] (hard ceiling 40)."""
     return max(1, min(int(requested_max_steps), cap))
 
 

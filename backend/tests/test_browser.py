@@ -104,8 +104,26 @@ def test_loop_detector_and_step_cap() -> None:
     assert detector.record("/cart", "abc", "click", 4) == "ok"
     detector.reset()
     assert detector.record(*sig) == "ok"
-    assert clamp_max_steps(99) == 15
+    assert clamp_max_steps(99) == 40
+    assert clamp_max_steps(25) == 25
     assert clamp_max_steps(0) == 1
+
+
+def test_step_budget_default_and_override_ceiling() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    from app.browser.schemas import BrowserRunRequest
+    from app.main import ExecuteRequest
+
+    tc = {"id": "1", "test_id": "TC-1", "navigation_goal": "Open the app", "expected_observable_assertion": "App shown"}
+    assert BrowserRunRequest.from_test_case(tc, start_url="https://example.com").max_steps == 15
+    assert BrowserRunRequest.from_test_case(tc, start_url="https://example.com", max_steps=25).max_steps == 25
+    assert BrowserRunRequest.from_test_case(tc, start_url="https://example.com", max_steps=99).max_steps == 40
+    assert ExecuteRequest().max_steps == 15
+    assert ExecuteRequest(max_steps=40).max_steps == 40
+    with pytest.raises(ValidationError):
+        ExecuteRequest(max_steps=41)
 
 
 def test_untrusted_delimiters_and_password_masking() -> None:

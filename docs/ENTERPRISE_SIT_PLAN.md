@@ -68,7 +68,9 @@ Each milestone below is designed to ship independently as a small, verifiable PR
 
 ---
 
-### Milestone 2B — Flexible Step Budget & Anti-Duplicate-Data Guardrails
+### Milestone 2B — Flexible Step Budget & Anti-Duplicate-Data Guardrails (`COMPLETED`)
+
+> Shipped: `max_steps` default 15, per-run override 25/40, hard ceiling 40 (`MAX_STEP_CAP`, `ExecuteRequest.max_steps` rejects >40, `from_test_case` clamps). Duplicate-data discipline added to the browser system prompt. Execute has a **Max steps per test** selector; the model-call estimate and live "step X of N" use it (step events now carry `max_steps`). AGENTS.md rule updated (user-approved).
 **Problem:** Multi-screen enterprise wizards (8–12 screens + login + review/submit) exceed the current fixed `MAX_STEP_CAP = 15`. In addition, naive retry loops can create unwanted duplicate drafts in staging environments where drafts cannot be deleted.
 
 **Scope:**
