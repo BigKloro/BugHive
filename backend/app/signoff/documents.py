@@ -536,6 +536,63 @@ def _format_db_sample_rows(sample_rows: list[dict[str, Any]], max_rows: int = 3)
     return joined if len(joined) <= 240 else f"{joined[:237]}..."
 
 
+def _format_matched_api_call(chk: dict[str, Any]) -> str:
+    method = str(chk.get("matched_method") or "").strip().upper()
+    path = str(chk.get("matched_path") or "").strip()
+    status = chk.get("matched_status")
+    step = chk.get("matched_step")
+    if not method and not path:
+        return "-"
+    base = f"{method} {path}".strip()
+    if status is not None:
+        base = f"{base} -> {status}"
+    if step:
+        base = f"{base} (Step {step})"
+    return base
+
+
+def _select_notable_api_logs(
+    api_logs: list[dict[str, Any]],
+    *,
+    limit: int = 15,
+) -> list[dict[str, Any]]:
+    """Return failing (4xx/5xx or not ok) and mutation (non-GET) API logs, capped at `limit`."""
+    indexed_notable: list[tuple[int, bool, dict[str, Any]]] = []
+    for idx, log in enumerate(api_logs):
+        if not isinstance(log, dict):
+            continue
+        try:
+            status = int(log.get("status", 200))
+        except (TypeError, ValueError):
+            status = 200
+        is_error = (not log.get("ok", True)) or status >= 400
+        is_mutation = str(log.get("method") or "GET").upper() != "GET"
+        if is_error or is_mutation:
+            indexed_notable.append((idx, is_error, log))
+    if len(indexed_notable) <= limit:
+        return [item[2] for item in indexed_notable]
+    # Prioritize failing responses first, then fill remaining slots with mutations, preserving order.
+    errors = [item for item in indexed_notable if item[1]][:limit]
+    remaining = limit - len(errors)
+    mutations = [item for item in indexed_notable if not item[1]][:remaining]
+    chosen = sorted([*errors, *mutations], key=lambda item: item[0])
+    return [item[2] for item in chosen]
+
+
+def _truncate_api_excerpt(raw: Any, max_chars: int = 200) -> str:
+    cleaned = " ".join(str(raw or "").split())
+    if not cleaned:
+        return "-"
+    return cleaned if len(cleaned) <= max_chars else f"{cleaned[: max_chars - 3]}..."
+
+
+def _format_api_latency(raw: Any) -> str:
+    try:
+        return f"{round(float(raw or 0.0))} ms"
+    except (TypeError, ValueError):
+        return "0 ms"
+
+
 def _status_badge(status: str) -> str:
     css_cls = "st-" + status.replace(" ", "")
     return f'<span class="badge {_esc(css_cls)}">{_esc(status)}</span>'
@@ -817,6 +874,61 @@ def render_evidence_docx(
                     header_fill="E5E7EB",
                 )
 
+            api_results = ex.get("api_check_results") if ex else None
+            if api_results:
+                doc.add_paragraph()
+                p_api = doc.add_paragraph()
+                r_api = p_api.add_run("API Assertions")
+                r_api.bold = True
+                r_api.font.size = Pt(10)
+                api_rows = []
+                for chk in api_results:
+                    actual_txt = str(chk.get("actual_summary") or "-")
+                    err_txt = str(chk.get("error") or "").strip()
+                    if err_txt and err_txt not in actual_txt:
+                        actual_txt = f"{actual_txt} ({err_txt})" if actual_txt != "-" else err_txt
+                    api_rows.append(
+                        (
+                            str(chk.get("label") or chk.get("check_id") or ""),
+                            "PASS" if chk.get("passed") else "FAIL",
+                            _format_matched_api_call(chk),
+                            str(chk.get("expected_summary") or "-"),
+                            actual_txt,
+                        )
+                    )
+                _add_styled_table(
+                    doc,
+                    ("Label", "Status", "Matched Call", "Expected", "Actual"),
+                    api_rows,
+                    header_fill="CFE2F3",
+                    status_col=1,
+                )
+
+            notable_logs = _select_notable_api_logs(list(ex.get("api_logs") or [])) if ex else []
+            if notable_logs:
+                doc.add_paragraph()
+                p_logs = doc.add_paragraph()
+                r_logs = p_logs.add_run("API Logs")
+                r_logs.bold = True
+                r_logs.font.size = Pt(10)
+                log_rows = [
+                    (
+                        str(log.get("step_number")) if log.get("step_number") else "-",
+                        str(log.get("method") or "GET").upper(),
+                        str(log.get("path") or "/"),
+                        str(log.get("status", "")),
+                        _format_api_latency(log.get("duration_ms")),
+                        _truncate_api_excerpt(log.get("response_excerpt"), 200),
+                    )
+                    for log in notable_logs
+                ]
+                _add_styled_table(
+                    doc,
+                    ("Step", "Method", "Path", "Status", "Latency", "Response Excerpt"),
+                    log_rows,
+                    header_fill="E5E7EB",
+                )
+
             db_results = ex.get("db_check_results") if ex else None
             if db_results:
                 doc.add_paragraph()
@@ -956,6 +1068,51 @@ async def render_evidence_pdf(
                     f"<th>Thought</th><th>Outcome</th></tr></thead><tbody>{t_rows}</tbody></table>"
                 )
 
+            api_checks_html = ""
+            if ex and ex.get("api_check_results"):
+                a_rows = []
+                for chk in ex["api_check_results"]:
+                    actual_txt = str(chk.get("actual_summary") or "-")
+                    err_txt = str(chk.get("error") or "").strip()
+                    if err_txt and err_txt not in actual_txt:
+                        actual_txt = f"{actual_txt} ({err_txt})" if actual_txt != "-" else err_txt
+                    a_rows.append(
+                        "<tr>"
+                        f"<td>{_esc(chk.get('label') or chk.get('check_id') or '')}</td>"
+                        f"<td>{_status_badge('PASS' if chk.get('passed') else 'FAIL')}</td>"
+                        f"<td>{_esc(_format_matched_api_call(chk))}</td>"
+                        f"<td>{_esc(chk.get('expected_summary') or '-')}</td>"
+                        f"<td>{_esc(actual_txt)}</td>"
+                        "</tr>"
+                    )
+                api_checks_html = (
+                    "<h3>API Assertions</h3>"
+                    "<table><thead><tr><th>Label</th><th>Status</th><th>Matched Call</th>"
+                    "<th>Expected</th><th>Actual</th>"
+                    f"</tr></thead><tbody>{''.join(a_rows)}</tbody></table>"
+                )
+
+            api_logs_html = ""
+            notable_logs = _select_notable_api_logs(list(ex.get("api_logs") or [])) if ex else []
+            if notable_logs:
+                l_rows = "".join(
+                    "<tr>"
+                    f"<td>{_esc(log.get('step_number') if log.get('step_number') else '-')}</td>"
+                    f"<td>{_esc(str(log.get('method') or 'GET').upper())}</td>"
+                    f"<td>{_esc(log.get('path') or '/')}</td>"
+                    f"<td>{_esc(log.get('status', ''))}</td>"
+                    f"<td>{_esc(_format_api_latency(log.get('duration_ms')))}</td>"
+                    f"<td>{_esc(_truncate_api_excerpt(log.get('response_excerpt'), 200))}</td>"
+                    "</tr>"
+                    for log in notable_logs
+                )
+                api_logs_html = (
+                    "<h3>API Logs</h3>"
+                    "<table><thead><tr><th>Step</th><th>Method</th><th>Path</th>"
+                    "<th>Status</th><th>Latency</th><th>Response Excerpt</th>"
+                    f"</tr></thead><tbody>{l_rows}</tbody></table>"
+                )
+
             db_html = ""
             if ex and ex.get("db_check_results"):
                 d_rows = "".join(
@@ -1012,7 +1169,7 @@ async def render_evidence_pdf(
                 f"<strong>Goal:</strong> {_esc(tc.get('navigation_goal', ''))}<br>"
                 f"<strong>Expected:</strong> {_esc(item['expected_result'])}<br>"
                 f"<strong>Evidence:</strong> {_esc(evidence_text)}</p>"
-                f"{traj_html}{db_html}{shots_html}"
+                f"{traj_html}{api_checks_html}{api_logs_html}{db_html}{shots_html}"
                 "</div>"
             )
 

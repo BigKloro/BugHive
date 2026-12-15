@@ -21,9 +21,15 @@ from urllib.parse import urljoin, urlparse
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Page, Response, Route, async_playwright
+from playwright.async_api import Page, Request, Response, Route, async_playwright
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from app.browser.api_logs import (
+    MAX_API_LOGS,
+    ApiLogEntry,
+    redact_payload_excerpt,
+    redact_url_path_and_query,
+)
 from app.browser.dom_distiller import (
     capture_annotated_screenshot,
     capture_page_snapshot,
@@ -339,6 +345,10 @@ class PlaywrightBrowserAgent:
         console_errors: list[str] = []
         recent_network: list[NetworkEvent] = []
         non_get_request_count = 0
+        current_step = 0
+        req_started: dict[int, float] = {}
+        api_logs: list[ApiLogEntry] = []
+        pending_api_tasks: list[asyncio.Task[None]] = []
         deviation_notes: list[str] = []
         last_warning: str | None = None
         login_elapsed_ms: float | None = None
@@ -388,10 +398,29 @@ class PlaywrightBrowserAgent:
             )
             page.on("pageerror", lambda err: console_errors.append(str(err)))
 
+            def _on_request(req: Request) -> None:
+                req_started[id(req)] = time.perf_counter()
+                if len(req_started) > 200:
+                    excess = len(req_started) - 200
+                    for stale_key in list(req_started)[:excess]:
+                        req_started.pop(stale_key, None)
+
+            async def _capture_response_body(res: Response, entry: ApiLogEntry) -> None:
+                try:
+                    body_text = await res.text()
+                except Exception:  # noqa: BLE001
+                    return
+                entry.response_excerpt = redact_payload_excerpt(
+                    body_text,
+                    content_type=entry.content_type,
+                    secrets=secrets,
+                )
+
             def _on_response(res: Response) -> None:
                 nonlocal non_get_request_count
                 req = res.request
                 res_url = res.url or ""
+                t0 = req_started.pop(id(req), None)
                 if not validate_allowed_url(res_url, allowed_hosts):
                     return
                 if req.resource_type not in _NETWORK_RESOURCE_TYPES:
@@ -403,17 +432,66 @@ class PlaywrightBrowserAgent:
                 method = (req.method or "GET").upper()
                 if method != "GET":
                     non_get_request_count += 1
+                status = int(res.status)
+                ok = 200 <= status < 400
                 recent_network.append(
                     NetworkEvent(
                         method=method,
                         path=parsed_res.path or "/",
-                        status=int(res.status),
-                        ok=200 <= int(res.status) < 400,
+                        status=status,
+                        ok=ok,
                     )
                 )
                 if len(recent_network) > 25:
                     del recent_network[:-25]
 
+                duration_ms = round((time.perf_counter() - t0) * 1000.0, 2) if t0 is not None else 0.0
+                redacted_path = redact_url_path_and_query(res_url, secrets=secrets)
+                resource_type = req.resource_type or "fetch"
+                try:
+                    res_ct = (res.headers or {}).get("content-type", "")
+                except Exception:  # noqa: BLE001
+                    res_ct = ""
+
+                request_excerpt: str | None = None
+                if resource_type in {"xhr", "fetch"}:
+                    try:
+                        req_ct = (req.headers or {}).get("content-type", "")
+                    except Exception:  # noqa: BLE001
+                        req_ct = ""
+                    try:
+                        raw_post_data = req.post_data
+                    except Exception:  # noqa: BLE001
+                        raw_post_data = None
+                    request_excerpt = redact_payload_excerpt(
+                        raw_post_data,
+                        content_type=req_ct,
+                        secrets=secrets,
+                    )
+
+                entry = ApiLogEntry(
+                    step_number=current_step,
+                    method=method,
+                    path=redacted_path,
+                    status=status,
+                    ok=ok,
+                    duration_ms=duration_ms,
+                    resource_type=resource_type,
+                    content_type=res_ct,
+                    request_excerpt=request_excerpt,
+                    response_excerpt=None,
+                    timestamp=_now_iso(),
+                )
+                api_logs.append(entry)
+                if len(api_logs) > MAX_API_LOGS:
+                    del api_logs[:-MAX_API_LOGS]
+
+                pending_api_tasks[:] = [t for t in pending_api_tasks if not t.done()]
+                if resource_type in {"xhr", "fetch"} or "json" in res_ct.lower():
+                    with contextlib.suppress(RuntimeError):
+                        pending_api_tasks.append(asyncio.create_task(_capture_response_body(res, entry)))
+
+            page.on("request", _on_request)
             page.on("response", _on_response)
 
             try:
@@ -431,6 +509,7 @@ class PlaywrightBrowserAgent:
 
                 if final_outcome is None:
                     for step in range(1, max_steps + 1):
+                        current_step = step
                         step_t0 = time.perf_counter()
 
                         if not validate_allowed_url(page.url, allowed_hosts):
@@ -1071,6 +1150,15 @@ class PlaywrightBrowserAgent:
                         failure_reason = "max_steps_exceeded"
                         evidence_summary = f"Reached step cap ({max_steps}) without completing verification."
             finally:
+                with contextlib.suppress(Exception):
+                    alive_tasks = [t for t in pending_api_tasks if not t.done()]
+                    if alive_tasks:
+                        _, still_pending = await asyncio.wait(alive_tasks, timeout=1.5)
+                        for task in still_pending:
+                            task.cancel()
+                        if still_pending:
+                            with contextlib.suppress(Exception):
+                                await asyncio.wait(still_pending, timeout=0.1)
                 await context.close()
                 await browser.close()
 
@@ -1099,6 +1187,7 @@ class PlaywrightBrowserAgent:
             network_summary=network_summary,
             blocker_action_needed=blocker_action_needed,
             learned_site_notes=list(deviation_notes),
+            api_logs=[entry.model_dump(mode="json") for entry in api_logs],
         )
         yield {"event": "browser.completed", "data": result.model_dump(mode="json")}
 

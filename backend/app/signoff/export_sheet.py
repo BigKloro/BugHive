@@ -142,6 +142,49 @@ def _format_steps(tc: dict[str, Any]) -> str:
     return ""
 
 
+def _format_api_check_notes(api_results: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for chk in api_results:
+        tag = "API PASS" if chk.get("passed") else "API FAIL"
+        label = str(chk.get("label") or chk.get("check_id") or "check").strip()
+        err = str(chk.get("error") or "").strip()
+        if err:
+            parts.append(f"[{tag}] {label}: {err}")
+        elif chk.get("passed"):
+            actual = str(chk.get("actual_summary") or "").strip()
+            parts.append(f"[{tag}] {label}: {actual}" if actual else f"[{tag}] {label}")
+        else:
+            exp = str(chk.get("expected_summary") or "").strip()
+            act = str(chk.get("actual_summary") or "").strip()
+            parts.append(f"[{tag}] {label}: expected {exp}, actual {act}")
+    return " | ".join(parts)
+
+
+def _format_api_error_notes(api_logs: list[dict[str, Any]], max_items: int = 5) -> str:
+    parts: list[str] = []
+    for log in api_logs:
+        if not isinstance(log, dict):
+            continue
+        try:
+            status = int(log.get("status", 200))
+        except (TypeError, ValueError):
+            status = 200
+        if log.get("ok", True) and status < 400:
+            continue
+        method = str(log.get("method") or "GET").upper()
+        path = str(log.get("path") or "/")
+        excerpt = " ".join(str(log.get("response_excerpt") or "").split())
+        if len(excerpt) > 120:
+            excerpt = f"{excerpt[:117]}..."
+        line = f"[API {status}] {method} {path}"
+        if excerpt:
+            line = f"{line}: {excerpt}"
+        parts.append(line)
+        if len(parts) >= max_items:
+            break
+    return " | ".join(parts)
+
+
 def _format_db_check_notes(db_results: list[dict[str, Any]]) -> str:
     parts: list[str] = []
     for chk in db_results:
@@ -174,10 +217,16 @@ def _case_status_and_notes(
     review_note = str(tc.get("review_note") or "").strip()
     deviations = [str(d).strip() for d in ex.get("deviation_notes", []) if str(d).strip()]
     dev_suffix = " | ".join(f"[Deviation] {d}" for d in deviations)
+    api_check_suffix = _format_api_check_notes(list(ex.get("api_check_results") or []))
+    api_err_suffix = _format_api_error_notes(list(ex.get("api_logs") or []))
     db_suffix = _format_db_check_notes(list(ex.get("db_check_results") or []))
 
     def _with_extras(base: str) -> str:
-        parts = [p for p in (base, dev_suffix, db_suffix) if p]
+        parts = [
+            p
+            for p in (base, dev_suffix, api_check_suffix, api_err_suffix, db_suffix)
+            if p
+        ]
         return "\n".join(parts)
 
     if outcome == "test_passed":
@@ -501,6 +550,16 @@ def _build_defect_list_sheet(
         console_errs = defect.get("console_errors") or []
         if console_errs:
             note_parts.append("Console Errors:\n" + "\n".join(f"- {e}" for e in console_errs))
+        api_checks = defect.get("api_check_results") or []
+        if api_checks:
+            api_summary = _format_api_check_notes(api_checks)
+            if api_summary:
+                note_parts.append(f"API Assertions:\n{api_summary}")
+        api_errors = defect.get("api_errors") or []
+        if api_errors:
+            api_err_summary = _format_api_error_notes(api_errors)
+            if api_err_summary:
+                note_parts.append(f"Failing API Calls:\n{api_err_summary}")
         db_checks = defect.get("db_check_results") or []
         if db_checks:
             db_summary = _format_db_check_notes(db_checks)

@@ -17,6 +17,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 from pydantic import BaseModel, Field
 
 from app.agents.schemas import Severity
+from app.browser.api_logs import ApiCheckSpec, ApiJsonOperator, ApiMethodFilter
 from app.db_verify import (
     DbCheckSpec,
     DbGuardrailError,
@@ -47,6 +48,7 @@ ImportField = Literal[
     "execution_mode",
     "db_query",
     "db_expected",
+    "api_check",
 ]
 
 _CORE_IMPORT_FIELDS: tuple[ImportField, ...] = (
@@ -67,7 +69,12 @@ _DB_IMPORT_FIELDS: tuple[ImportField, ...] = (
     "db_query",
     "db_expected",
 )
-_IMPORT_FIELDS: tuple[ImportField, ...] = (*_CORE_IMPORT_FIELDS, *_DB_IMPORT_FIELDS)
+_API_IMPORT_FIELDS: tuple[ImportField, ...] = ("api_check",)
+_IMPORT_FIELDS: tuple[ImportField, ...] = (
+    *_CORE_IMPORT_FIELDS,
+    *_DB_IMPORT_FIELDS,
+    *_API_IMPORT_FIELDS,
+)
 _IMPORT_FIELD_SET: frozenset[str] = frozenset(_IMPORT_FIELDS)
 
 _PREFERRED_SHEET_TIER1: tuple[str, ...] = ("test script", "test scripts", "testscript")
@@ -365,14 +372,34 @@ _FIELD_SYNONYMS: dict[ImportField, tuple[str, ...]] = {
         "hasil db",
         "hasil database",
     ),
+    "api_check": (
+        "api check",
+        "api checks",
+        "api assertion",
+        "api assertions",
+        "expected api",
+        "cek api",
+        "api contract",
+        "validasi api",
+    ),
 }
 
 _DB_HEADER_TOKEN_RE = re.compile(r"\b(?:db|sql|database)\b")
+_API_HEADER_TOKEN_RE = re.compile(r"\bapi\b")
 _DB_NO_ROWS_RE = re.compile(r"(?i)^(?:no[_\s-]?rows?|empty|0\s*rows?|={1,2}\s*0|0)$")
 _DB_ROW_COUNT_RE = re.compile(r"(?i)^(?:row[_\s]?count|rows?)?\s*(>=|<=|==|!=|>|<|=)\s*(\d+)$")
 _DB_NOT_NULL_RE = re.compile(r"(?i)^([A-Za-z_][A-Za-z0-9_.]*)\s+(?:is\s+)?not\s+null$")
 _DB_CONTAINS_RE = re.compile(r"(?i)^([A-Za-z_][A-Za-z0-9_.]*)\s+contains\s+(.+)$")
 _DB_EQUALS_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]*)\s*==?\s*(.+)$")
+
+_API_METHOD_RE = re.compile(r"(?i)^(ANY|GET|POST|PUT|PATCH|DELETE)\s+(.+)$")
+_API_STATUS_RE = re.compile(r"^(\d{3})(?:\s+(.*))?$")
+_API_BAD_INT_STATUS_RE = re.compile(r"^\d+(?:\s+|$)")
+_API_NOT_NULL_RE = re.compile(r"(?i)^([$\w.\[\]-]+)\s+(?:is\s+)?(?:not_null|not\s+null)$")
+_API_EXISTS_RE = re.compile(r"(?i)^([$\w.\[\]-]+)\s+exists$")
+_API_CONTAINS_RE = re.compile(r"(?i)^([$\w.\[\]-]+)\s+contains\s+(.+)$")
+_API_EQUALS_KW_RE = re.compile(r"(?i)^([$\w.\[\]-]+)\s+equals\s+(.+)$")
+_API_EQUALS_OP_RE = re.compile(r"^([$\w.\[\]-]+)\s*==?\s*(.+)$")
 
 _POS_NEG_HEADERS: frozenset[str] = frozenset(
     {"pos neg", "positive negative", "positif negatif", "polarity"}
@@ -502,6 +529,7 @@ class ImportPreviewCase(BaseModel):
     review_note: str = ""
     execution_mode: ExecutionMode = "ui"
     db_checks: list[DbCheckSpec] = Field(default_factory=list)
+    api_checks: list[ApiCheckSpec] = Field(default_factory=list)
     valid: bool = True
     issues: list[str] = Field(default_factory=list)
 
@@ -745,7 +773,10 @@ def _match_headers(
                     and norm not in _IGNORED_FUZZY_HEADERS
                     and not (
                         field in ("expected_observable_assertion", "navigation_goal")
-                        and _DB_HEADER_TOKEN_RE.search(norm)
+                        and (
+                            _DB_HEADER_TOKEN_RE.search(norm)
+                            or _API_HEADER_TOKEN_RE.search(norm)
+                        )
                     )
                     and pattern.search(norm)
                 ),
@@ -1202,6 +1233,140 @@ def _parse_db_expected(raw: str) -> dict[str, Any]:
     return {"assertion_type": "row_count", "operator": ">=", "expected": "1", "column": None}
 
 
+_VALID_API_METHODS: dict[str, ApiMethodFilter] = {
+    "ANY": "ANY",
+    "GET": "GET",
+    "POST": "POST",
+    "PUT": "PUT",
+    "PATCH": "PATCH",
+    "DELETE": "DELETE",
+}
+
+
+def _parse_single_api_check(raw_part: str, *, check_id: str) -> ApiCheckSpec | None:
+    """Parse one concise API assertion shorthand string into an ApiCheckSpec."""
+    text = raw_part.strip()
+    if not text:
+        return None
+
+    method: ApiMethodFilter = "ANY"
+    rest = text
+    m_method = _API_METHOD_RE.match(text)
+    if m_method:
+        method = _VALID_API_METHODS[m_method.group(1).upper()]
+        rest = m_method.group(2).strip()
+
+    tokens = rest.split(None, 1)
+    if not tokens:
+        return None
+    path_pattern = tokens[0].strip()
+    tail = tokens[1].strip() if len(tokens) > 1 else ""
+
+    if (
+        not path_pattern
+        or len(path_pattern) > 300
+        or ("/" not in path_pattern and "*" not in path_pattern and "?" not in path_pattern)
+    ):
+        return None
+
+    if tail.startswith("->"):
+        tail = tail[2:].strip()
+
+    expected_status: int | None = None
+    m_status = _API_STATUS_RE.match(tail)
+    if m_status:
+        status_val = int(m_status.group(1))
+        if not (100 <= status_val <= 599):
+            return None
+        expected_status = status_val
+        tail = (m_status.group(2) or "").strip()
+    elif _API_BAD_INT_STATUS_RE.match(tail):
+        return None
+
+    json_path: str | None = None
+    operator: ApiJsonOperator = "equals"
+    expected_value: str | None = None
+
+    if tail:
+        m_nn = _API_NOT_NULL_RE.match(tail)
+        m_ex = _API_EXISTS_RE.match(tail)
+        m_ct = _API_CONTAINS_RE.match(tail)
+        m_eq_kw = _API_EQUALS_KW_RE.match(tail)
+        m_eq_op = _API_EQUALS_OP_RE.match(tail)
+        if m_nn:
+            json_path = m_nn.group(1).strip()
+            operator = "not_null"
+        elif m_ex:
+            json_path = m_ex.group(1).strip()
+            operator = "exists"
+        elif m_ct:
+            json_path = m_ct.group(1).strip()
+            operator = "contains"
+            expected_value = _strip_quotes(m_ct.group(2))
+            if not expected_value:
+                return None
+        elif m_eq_kw:
+            json_path = m_eq_kw.group(1).strip()
+            operator = "equals"
+            expected_value = _strip_quotes(m_eq_kw.group(2))
+            if not expected_value:
+                return None
+        elif m_eq_op:
+            json_path = m_eq_op.group(1).strip()
+            operator = "equals"
+            expected_value = _strip_quotes(m_eq_op.group(2))
+            if not expected_value:
+                return None
+        else:
+            return None
+
+        if not json_path or len(json_path) > 200:
+            return None
+
+    label_parts = [f"{method} {path_pattern}"]
+    if expected_status is not None:
+        label_parts.append(f"({expected_status})")
+    if json_path:
+        label_parts.append(f"· {json_path}")
+    label = " ".join(label_parts)[:200]
+
+    return ApiCheckSpec(
+        id=check_id,
+        label=label,
+        method=method,
+        path_pattern=path_pattern,
+        expected_status=expected_status,
+        json_path=json_path,
+        operator=operator,
+        expected_value=expected_value,
+    )
+
+
+def _parse_api_checks_cell(
+    raw: str,
+    *,
+    case_id: str,
+    row_number: int,
+) -> tuple[list[ApiCheckSpec], list[str]]:
+    """Parse semicolon- or newline-separated API assertion shorthand into ApiCheckSpec items."""
+    text = raw.strip()
+    if not text:
+        return [], []
+    slug_id = re.sub(r"[^a-z0-9]+", "_", case_id.lower()).strip("_") or "row"
+    checks: list[ApiCheckSpec] = []
+    parse_warnings: list[str] = []
+    parts = [p.strip() for p in re.split(r"[;\n]+", text) if p.strip()]
+    for idx, part in enumerate(parts, start=1):
+        parsed = _parse_single_api_check(part, check_id=f"apic_{slug_id}_{idx}")
+        if parsed is None:
+            parse_warnings.append(
+                f"Row {row_number} ({case_id}): could not parse API check '{part[:120]}' — skipped."
+            )
+        else:
+            checks.append(parsed)
+    return checks, parse_warnings
+
+
 def parse_spreadsheet(
     raw_bytes: bytes,
     *,
@@ -1395,6 +1560,7 @@ def parse_spreadsheet(
         own_steps = _get_own_val(row, row_num, col_idx["navigation_goal"])
         own_expected = _get_own_val(row, row_num, col_idx["expected_observable_assertion"])
         own_db_query = _get_own_val(row, row_num, col_idx["db_query"])
+        own_api_check = _get_own_val(row, row_num, col_idx["api_check"])
 
         # Multi-row continuation: empty own test_id & empty own title with step/expected text.
         if (
@@ -1404,7 +1570,7 @@ def parse_spreadsheet(
             and not own_tc_id
             and not own_title
             and not own_db_query
-            and (own_steps or own_expected)
+            and (own_steps or own_expected or own_api_check)
         ):
             prev = raw_cases[-1]
             if own_steps:
@@ -1419,7 +1585,15 @@ def parse_spreadsheet(
                     if prev["expected_observable_assertion"]
                     else own_expected
                 )
-            if not password_detected and _has_password_literal([own_steps, own_expected]):
+            if own_api_check:
+                prev["api_check"] = (
+                    f"{prev['api_check']}\n{own_api_check}"
+                    if prev["api_check"]
+                    else own_api_check
+                )
+            if not password_detected and _has_password_literal(
+                [own_steps, own_expected, own_api_check]
+            ):
                 password_detected = True
             continue
 
@@ -1430,6 +1604,7 @@ def parse_spreadsheet(
         exec_mode_raw = _get_val(row, col_idx["execution_mode"])
         db_query_raw = _get_val(row, col_idx["db_query"])
         db_expected_raw = _get_val(row, col_idx["db_expected"])
+        api_check_raw = _get_val(row, col_idx["api_check"])
 
         # Skip stray footer/annotation rows that lack core test-case fields and DB query.
         if not any((tc_id_raw, title_raw, steps_raw, expected_raw, db_query_raw)):
@@ -1459,7 +1634,7 @@ def parse_spreadsheet(
         req_ids = _dedupe_str_list(req_ids)
 
         if not password_detected and _has_password_literal(
-            [title_raw, precond_raw, steps_raw, expected_raw, note_raw, persona_raw]
+            [title_raw, precond_raw, steps_raw, expected_raw, note_raw, persona_raw, api_check_raw]
         ):
             password_detected = True
 
@@ -1485,6 +1660,7 @@ def parse_spreadsheet(
                 "execution_mode_raw": exec_mode_raw,
                 "db_query": db_query_raw,
                 "db_expected": db_expected_raw,
+                "api_check": api_check_raw,
             }
         )
 
@@ -1570,6 +1746,22 @@ def parse_spreadsheet(
         else:
             exec_mode = "ui"
 
+        api_checks: list[ApiCheckSpec] = []
+        api_check_raw = item["api_check"].strip()
+        if api_check_raw:
+            if exec_mode == "db_only":
+                warnings.append(
+                    f"Row {item['row_number']} ({final_id}): API checks ignored for db_only case."
+                )
+            else:
+                parsed_api, api_warns = _parse_api_checks_cell(
+                    api_check_raw,
+                    case_id=final_id,
+                    row_number=item["row_number"],
+                )
+                api_checks = parsed_api
+                warnings.extend(api_warns)
+
         if exec_mode != "db_only":
             if len(goal) < 5:
                 issues.append("Test steps / navigation goal must be at least 5 characters.")
@@ -1598,6 +1790,7 @@ def parse_spreadsheet(
                 review_note=item["review_note"],
                 execution_mode=exec_mode,
                 db_checks=db_checks,
+                api_checks=api_checks,
                 valid=valid,
                 issues=issues,
             )
@@ -1635,7 +1828,7 @@ def parse_spreadsheet(
     public_mapping: dict[str, str | None] = {
         f: effective_mapping[f] for f in _CORE_IMPORT_FIELDS
     }
-    for f in _DB_IMPORT_FIELDS:
+    for f in (*_DB_IMPORT_FIELDS, *_API_IMPORT_FIELDS):
         if effective_mapping[f] is not None or (
             column_mapping is not None and f in column_mapping
         ):

@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS test_cases (
     review_note TEXT NOT NULL DEFAULT '',
     execution_mode TEXT NOT NULL DEFAULT 'ui',
     db_checks_json TEXT NOT NULL DEFAULT '[]',
+    api_checks_json TEXT NOT NULL DEFAULT '[]',
     FOREIGN KEY(run_id) REFERENCES sit_runs(id) ON DELETE CASCADE
 );
 
@@ -79,6 +80,8 @@ CREATE TABLE IF NOT EXISTS test_executions (
     network_summary_json TEXT NOT NULL DEFAULT '[]',
     blocker_action_needed TEXT,
     db_check_results_json TEXT NOT NULL DEFAULT '[]',
+    api_logs_json TEXT NOT NULL DEFAULT '[]',
+    api_check_results_json TEXT NOT NULL DEFAULT '[]',
     started_at TEXT NOT NULL,
     completed_at TEXT,
     FOREIGN KEY(run_id) REFERENCES sit_runs(id) ON DELETE CASCADE
@@ -122,6 +125,10 @@ class SitDatabase:
                 await db.execute(
                     "ALTER TABLE test_cases ADD COLUMN db_checks_json TEXT NOT NULL DEFAULT '[]';"
                 )
+            if "api_checks_json" not in tc_cols:
+                await db.execute(
+                    "ALTER TABLE test_cases ADD COLUMN api_checks_json TEXT NOT NULL DEFAULT '[]';"
+                )
             ex_cur = await db.execute("PRAGMA table_info(test_executions);")
             ex_cols = {row[1] for row in await ex_cur.fetchall()}
             if "deviation_notes_json" not in ex_cols:
@@ -140,6 +147,16 @@ class SitDatabase:
                 await db.execute(
                     "ALTER TABLE test_executions "
                     "ADD COLUMN db_check_results_json TEXT NOT NULL DEFAULT '[]';"
+                )
+            if "api_logs_json" not in ex_cols:
+                await db.execute(
+                    "ALTER TABLE test_executions "
+                    "ADD COLUMN api_logs_json TEXT NOT NULL DEFAULT '[]';"
+                )
+            if "api_check_results_json" not in ex_cols:
+                await db.execute(
+                    "ALTER TABLE test_executions "
+                    "ADD COLUMN api_check_results_json TEXT NOT NULL DEFAULT '[]';"
                 )
             await db.commit()
 
@@ -272,8 +289,8 @@ class SitDatabase:
                         id, run_id, test_id, dimension, title, severity, persona,
                         preconditions, navigation_goal, expected_observable_assertion,
                         source_req_ids_json, approved, sort_order, review_note,
-                        execution_mode, db_checks_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        execution_mode, db_checks_json, api_checks_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         case_id,
@@ -291,7 +308,8 @@ class SitDatabase:
                         idx,
                         tc.get("review_note", ""),
                         tc.get("execution_mode") or "ui",
-                        json.dumps(tc.get("db_checks", [])),
+                        json.dumps(tc.get("db_checks") or []),
+                        json.dumps(tc.get("api_checks") or []),
                     ),
                 )
             await db.execute(
@@ -318,7 +336,8 @@ class SitDatabase:
             "approved": ("approved", lambda v: 1 if v else 0),
             "review_note": ("review_note", lambda v: v),
             "execution_mode": ("execution_mode", lambda v: v or "ui"),
-            "db_checks": ("db_checks_json", json.dumps),
+            "db_checks": ("db_checks_json", lambda v: json.dumps(v or [])),
+            "api_checks": ("api_checks_json", lambda v: json.dumps(v or [])),
         }
         assignments: list[str] = []
         values: list[Any] = []
@@ -372,8 +391,9 @@ class SitDatabase:
                     failure_reason, steps_taken, max_steps, duration_ms,
                     evidence_summary, console_errors_json, trajectory_json,
                     final_screenshot_path, deviation_notes_json, network_summary_json,
-                    blocker_action_needed, db_check_results_json, started_at, completed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    blocker_action_needed, db_check_results_json, api_logs_json,
+                    api_check_results_json, started_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     exec_id,
@@ -393,7 +413,9 @@ class SitDatabase:
                     json.dumps(execution.get("deviation_notes", [])),
                     json.dumps(execution.get("network_summary", [])),
                     execution.get("blocker_action_needed"),
-                    json.dumps(execution.get("db_check_results", [])),
+                    json.dumps(execution.get("db_check_results") or []),
+                    json.dumps(execution.get("api_logs") or []),
+                    json.dumps(execution.get("api_check_results") or []),
                     execution.get("started_at") or _now_iso(),
                     execution.get("completed_at") or _now_iso(),
                 ),
@@ -455,7 +477,8 @@ class SitDatabase:
                         "approved": bool(t["approved"]),
                         "review_note": t["review_note"],
                         "execution_mode": t["execution_mode"] or "ui",
-                        "db_checks": json.loads(t["db_checks_json"]),
+                        "db_checks": json.loads(t["db_checks_json"]) if t["db_checks_json"] else [],
+                        "api_checks": json.loads(t["api_checks_json"]) if t["api_checks_json"] else [],
                     }
                     for t in tc_rows
                 ],
@@ -477,7 +500,17 @@ class SitDatabase:
                         "deviation_notes": json.loads(e["deviation_notes_json"]),
                         "network_summary": json.loads(e["network_summary_json"]),
                         "blocker_action_needed": e["blocker_action_needed"],
-                        "db_check_results": json.loads(e["db_check_results_json"]),
+                        "db_check_results": (
+                            json.loads(e["db_check_results_json"])
+                            if e["db_check_results_json"]
+                            else []
+                        ),
+                        "api_logs": json.loads(e["api_logs_json"]) if e["api_logs_json"] else [],
+                        "api_check_results": (
+                            json.loads(e["api_check_results_json"])
+                            if e["api_check_results_json"]
+                            else []
+                        ),
                         "started_at": e["started_at"],
                         "completed_at": e["completed_at"],
                     }

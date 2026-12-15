@@ -30,6 +30,7 @@ const MAPPING_FIELDS: ReadonlyArray<readonly [ImportField, string]> = [
   ["execution_mode", "Execution mode"],
   ["db_query", "DB Query (SQL)"],
   ["db_expected", "DB Expected"],
+  ["api_check", "API Check"],
 ];
 
 const AUTH_MODE_LABEL: Record<"oauth" | "service_account" | "public_link", string> = {
@@ -338,6 +339,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
         review_note: tc.review_note,
         execution_mode: tc.execution_mode ?? "ui",
         db_checks: tc.db_checks ?? [],
+        api_checks: tc.api_checks ?? [],
       }));
 
     const sourceNote: SpecNote = {
@@ -832,6 +834,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                           const checked = tc.valid && selected.has(idx);
                           const tcMode = tc.execution_mode ?? "ui";
                           const dbCount = tc.db_checks?.length ?? 0;
+                          const apiCount = tc.api_checks?.length ?? 0;
                           return (
                             <tr key={`${tc.row_number}-${idx}`} className={tc.valid ? "" : "invalid"}>
                               <td>
@@ -853,6 +856,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                                       {dbCount > 0 ? ` · ${dbCount}` : ""}
                                     </Pill>
                                   )}
+                                  {apiCount > 0 && <Pill tone="acc">API · {apiCount}</Pill>}
                                 </div>
                                 {!tc.valid && tc.issues.length > 0 && (
                                   <div className="mt-1 flex flex-wrap gap-1">

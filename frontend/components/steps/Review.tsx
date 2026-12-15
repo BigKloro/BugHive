@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  ApiCheckSpec,
+  ApiJsonOperator,
+  ApiMethodFilter,
   DbAssertionType,
   DbCheckSpec,
   DbCompareOperator,
@@ -30,6 +33,13 @@ const DB_ASSERTION_TYPES: ReadonlyArray<readonly [DbAssertionType, string]> = [
   ["no_rows", "No rows"],
 ];
 const DB_OPERATORS: DbCompareOperator[] = [">=", "==", "<=", ">", "<", "!="];
+const API_METHODS: ApiMethodFilter[] = ["ANY", "GET", "POST", "PUT", "PATCH", "DELETE"];
+const API_OPERATORS: ReadonlyArray<readonly [ApiJsonOperator, string]> = [
+  ["equals", "Equals"],
+  ["contains", "Contains"],
+  ["exists", "Exists"],
+  ["not_null", "Not null"],
+];
 const NOTE_KINDS: ReadonlyArray<readonly [SpecNoteKind, string]> = [
   ["assumption", "Assumption"],
   ["ambiguity", "Ambiguity"],
@@ -49,6 +59,7 @@ type Draft = TestCaseInput & { key: string };
 const needsColumn = (t: DbAssertionType): boolean => t === "field_equals" || t === "field_contains" || t === "not_null";
 const needsExpected = (t: DbAssertionType): boolean => t === "row_count" || t === "field_equals" || t === "field_contains";
 const needsOperator = (t: DbAssertionType): boolean => t === "row_count";
+const apiOpNeedsExpected = (op: ApiJsonOperator): boolean => op === "equals" || op === "contains";
 
 function blankDbCheck(index: number): DbCheckSpec {
   return {
@@ -62,6 +73,18 @@ function blankDbCheck(index: number): DbCheckSpec {
   };
 }
 
+function blankApiCheck(index: number): ApiCheckSpec {
+  return {
+    label: `API check ${index + 1}`,
+    method: "ANY",
+    path_pattern: "",
+    expected_status: null,
+    json_path: null,
+    operator: "equals",
+    expected_value: null,
+  };
+}
+
 const toDraft = (tc: TestCase): Draft => ({
   ...tc,
   execution_mode: tc.execution_mode ?? "ui",
@@ -69,6 +92,7 @@ const toDraft = (tc: TestCase): Draft => ({
     ...c,
     params_template: { ...(c.params_template ?? {}) },
   })),
+  api_checks: (tc.api_checks ?? []).map((c) => ({ ...c })),
   key: tc.id,
 });
 
@@ -87,6 +111,7 @@ function blankCase(key: string, reqId?: string): Draft {
     review_note: "",
     execution_mode: "ui",
     db_checks: [],
+    api_checks: [],
   };
 }
 
@@ -96,6 +121,20 @@ function problemOf(c: Draft): string | null {
   if (mode !== "db_only") {
     if (c.navigation_goal.trim().length < 5) return "Goal needs at least 5 characters.";
     if (c.expected_observable_assertion.trim().length < 5) return "Expected result needs at least 5 characters.";
+    const apiChecks = c.api_checks ?? [];
+    for (let i = 0; i < apiChecks.length; i += 1) {
+      const chk = apiChecks[i];
+      if (!chk.label.trim()) return `API check #${i + 1}: label is required.`;
+      if (!chk.path_pattern.trim()) return `API check #${i + 1}: path pattern is required.`;
+      if (chk.expected_status !== null && chk.expected_status !== undefined) {
+        if (!Number.isInteger(chk.expected_status) || chk.expected_status < 100 || chk.expected_status > 599) {
+          return `API check #${i + 1}: expected status must be an integer between 100 and 599.`;
+        }
+      }
+      if ((chk.json_path ?? "").trim() && apiOpNeedsExpected(chk.operator) && !(chk.expected_value ?? "").trim()) {
+        return `API check #${i + 1}: expected value is required.`;
+      }
+    }
   }
   if (mode !== "ui") {
     const checks = c.db_checks ?? [];
@@ -128,10 +167,32 @@ const toPayload = (drafts: Draft[]): TestCaseInput[] =>
             operator: c.operator ?? ">=",
             expected: needsExpected(c.assertion_type) ? (c.expected ?? "") : null,
           }));
+    const apiChecks: ApiCheckSpec[] =
+      mode === "db_only"
+        ? []
+        : (d.api_checks ?? []).map((c) => {
+            const jsonPath = c.json_path?.trim() || null;
+            const op: ApiJsonOperator = c.operator ?? "equals";
+            const expectedStatus =
+              c.expected_status !== null && c.expected_status !== undefined && !Number.isNaN(c.expected_status)
+                ? c.expected_status
+                : null;
+            return {
+              id: c.id || undefined,
+              label: c.label.trim(),
+              method: c.method ?? "ANY",
+              path_pattern: c.path_pattern.trim(),
+              expected_status: expectedStatus,
+              json_path: jsonPath,
+              operator: op,
+              expected_value: jsonPath && apiOpNeedsExpected(op) ? (c.expected_value ?? "").trim() : null,
+            };
+          });
     const tc: TestCaseInput & { key?: string } = {
       ...d,
       execution_mode: mode,
       db_checks: dbChecks,
+      api_checks: apiChecks,
       source_req_ids: d.source_req_ids.map((s) => s.trim()).filter(Boolean),
     };
     delete tc.key;
@@ -343,6 +404,33 @@ export default function Review({
       }),
     );
 
+  const addApiCheck = (key: string) =>
+    commit(
+      drafts.map((d) => {
+        if (d.key !== key) return d;
+        const checks = d.api_checks ?? [];
+        return { ...d, api_checks: [...checks, blankApiCheck(checks.length)] };
+      }),
+    );
+
+  const updateApiCheck = (key: string, checkIdx: number, patch: Partial<ApiCheckSpec>, fieldKey?: string) =>
+    commit(
+      drafts.map((d) => {
+        if (d.key !== key) return d;
+        const checks = (d.api_checks ?? []).map((chk, i) => (i === checkIdx ? { ...chk, ...patch } : chk));
+        return { ...d, api_checks: checks };
+      }),
+      fieldKey ? `${key}:api:${checkIdx}:${fieldKey}` : undefined,
+    );
+
+  const removeApiCheck = (key: string, checkIdx: number) =>
+    commit(
+      drafts.map((d) => {
+        if (d.key !== key) return d;
+        return { ...d, api_checks: (d.api_checks ?? []).filter((_, i) => i !== checkIdx) };
+      }),
+    );
+
   const remove = (key: string) => {
     const target = drafts.find((d) => d.key === key);
     if (!target) return;
@@ -368,6 +456,10 @@ export default function Review({
         ...c,
         id: undefined,
         params_template: { ...(c.params_template ?? {}) },
+      })),
+      api_checks: (src.api_checks ?? []).map((c) => ({
+        ...c,
+        id: undefined,
       })),
     };
     const next = [...drafts];
@@ -440,7 +532,8 @@ export default function Review({
     if (req !== "all" && !d.source_req_ids.includes(req)) return false;
     if (q) {
       const dbText = (d.db_checks ?? []).map((c) => `${c.label} ${c.query}`).join(" ");
-      const hay = `${d.test_id ?? ""} ${d.title} ${d.navigation_goal} ${d.expected_observable_assertion} ${d.persona} ${d.source_req_ids.join(" ")} ${d.execution_mode ?? ""} ${dbText}`.toLowerCase();
+      const apiText = (d.api_checks ?? []).map((c) => `${c.label} ${c.method} ${c.path_pattern} ${c.json_path ?? ""}`).join(" ");
+      const hay = `${d.test_id ?? ""} ${d.title} ${d.navigation_goal} ${d.expected_observable_assertion} ${d.persona} ${d.source_req_ids.join(" ")} ${d.execution_mode ?? ""} ${dbText} ${apiText}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -707,6 +800,7 @@ export default function Review({
           const isRegen = Boolean(d.id && regeneratingId === d.id);
           const mode: ExecutionMode = d.execution_mode ?? "ui";
           const dbChecks = d.db_checks ?? [];
+          const apiChecks = d.api_checks ?? [];
           return (
             <div key={d.key} id={`tc-${d.key}`} className={`tc ${flashKey === d.key ? "flash" : ""}`}>
               <label className="ck">
@@ -721,6 +815,9 @@ export default function Review({
                     {mode === "db_only" ? "DB Only" : "UI + DB"}
                     {dbChecks.length > 0 ? ` · ${dbChecks.length}` : ""}
                   </span>
+                )}
+                {mode !== "db_only" && apiChecks.length > 0 && (
+                  <span className="pill acc">API · {apiChecks.length}</span>
                 )}
                 {d.source_req_ids.map((r) => (
                   <span key={r} className="tag">
@@ -850,6 +947,162 @@ export default function Review({
                           onChange={(e) => update(d.key, { expected_observable_assertion: e.target.value }, "expected_observable_assertion")}
                         />
                       </label>
+                      <details className="full api-checks-box" open={apiChecks.length > 0}>
+                        <summary className="api-checks-summary">
+                          <span>API assertions ({apiChecks.length})</span>
+                          <span className="api-checks-chevron" aria-hidden="true">
+                            <Icon name="down" size={14} />
+                          </span>
+                        </summary>
+                        <div className="api-checks-body">
+                          <div className="api-checks-head">
+                            <p className="hint m-0">
+                              Verified deterministically against captured XHR/Fetch API logs after UI actions complete.
+                            </p>
+                            <button type="button" className="ghost sm" disabled={locked} onClick={() => addApiCheck(d.key)}>
+                              <Icon name="plus" size={14} /> Add API check
+                            </button>
+                          </div>
+                          {apiChecks.map((chk, ai) => {
+                            const hasJsonPath = Boolean((chk.json_path ?? "").trim());
+                            return (
+                              <div key={ai} className="api-check-card">
+                                <div className="api-check-card-head">
+                                  <span className="text-[13px] font-semibold text-ink">API check #{ai + 1}</span>
+                                  <button
+                                    type="button"
+                                    className="ghost sm danger"
+                                    aria-label={`Remove API check ${ai + 1}`}
+                                    disabled={locked}
+                                    onClick={() => removeApiCheck(d.key, ai)}
+                                  >
+                                    <Icon name="trash" size={14} /> Remove
+                                  </button>
+                                </div>
+                                <div className="api-check-grid">
+                                  <label>
+                                    Label
+                                    <input
+                                      className="field"
+                                      placeholder="e.g. Order created"
+                                      value={chk.label}
+                                      onChange={(e) => updateApiCheck(d.key, ai, { label: e.target.value }, "label")}
+                                    />
+                                  </label>
+                                  <label>
+                                    Method
+                                    <select
+                                      className="field"
+                                      value={chk.method}
+                                      onChange={(e) =>
+                                        updateApiCheck(d.key, ai, { method: e.target.value as ApiMethodFilter })
+                                      }
+                                    >
+                                      {API_METHODS.map((m) => (
+                                        <option key={m} value={m}>
+                                          {m}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                  <label>
+                                    Path pattern
+                                    <input
+                                      className="field font-mono text-[13px]"
+                                      placeholder="/api/orders or */checkout*"
+                                      value={chk.path_pattern}
+                                      onChange={(e) =>
+                                        updateApiCheck(d.key, ai, { path_pattern: e.target.value }, "path_pattern")
+                                      }
+                                    />
+                                  </label>
+                                  <label>
+                                    Expected status
+                                    <input
+                                      className="field"
+                                      type="number"
+                                      min={100}
+                                      max={599}
+                                      step={1}
+                                      placeholder="e.g. 201"
+                                      value={
+                                        chk.expected_status !== null &&
+                                        chk.expected_status !== undefined &&
+                                        !Number.isNaN(chk.expected_status)
+                                          ? chk.expected_status
+                                          : ""
+                                      }
+                                      onChange={(e) => {
+                                        const raw = e.target.value.trim();
+                                        updateApiCheck(
+                                          d.key,
+                                          ai,
+                                          { expected_status: raw === "" ? null : Number(raw) },
+                                          "expected_status",
+                                        );
+                                      }}
+                                    />
+                                  </label>
+                                  <label className={hasJsonPath ? "" : "api-check-full"}>
+                                    JSON path
+                                    <input
+                                      className="field font-mono text-[13px]"
+                                      placeholder="e.g. data.status or items[0].id"
+                                      value={chk.json_path ?? ""}
+                                      onChange={(e) => {
+                                        const nextPath = e.target.value;
+                                        const patch: Partial<ApiCheckSpec> = { json_path: nextPath || null };
+                                        if (!nextPath.trim()) {
+                                          patch.expected_value = null;
+                                        }
+                                        updateApiCheck(d.key, ai, patch, "json_path");
+                                      }}
+                                    />
+                                  </label>
+                                  {hasJsonPath && (
+                                    <>
+                                      <label>
+                                        Operator
+                                        <select
+                                          className="field"
+                                          value={chk.operator}
+                                          onChange={(e) => {
+                                            const nextOp = e.target.value as ApiJsonOperator;
+                                            const patch: Partial<ApiCheckSpec> = { operator: nextOp };
+                                            if (!apiOpNeedsExpected(nextOp)) {
+                                              patch.expected_value = null;
+                                            }
+                                            updateApiCheck(d.key, ai, patch);
+                                          }}
+                                        >
+                                          {API_OPERATORS.map(([val, lbl]) => (
+                                            <option key={val} value={val}>
+                                              {lbl}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </label>
+                                      {apiOpNeedsExpected(chk.operator) && (
+                                        <label className="api-check-full">
+                                          Expected value
+                                          <input
+                                            className="field"
+                                            placeholder="e.g. PAID"
+                                            value={chk.expected_value ?? ""}
+                                            onChange={(e) =>
+                                              updateApiCheck(d.key, ai, { expected_value: e.target.value }, "expected_value")
+                                            }
+                                          />
+                                        </label>
+                                      )}
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </details>
                     </>
                   ) : (
                     <p className="hint full m-0">

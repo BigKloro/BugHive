@@ -104,6 +104,8 @@ export function viewFromRun(run: Run): SwarmView {
       network_summary: ex.network_summary ?? [],
       blocker_action_needed: ex.blocker_action_needed ?? null,
       db_check_results: ex.db_check_results ?? [],
+      api_logs: ex.api_logs ?? [],
+      api_check_results: ex.api_check_results ?? [],
     };
   }
   view = { ...view, steps, results };
