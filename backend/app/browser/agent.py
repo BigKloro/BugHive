@@ -63,6 +63,7 @@ from app.browser.schemas import (
 )
 from app.core.cli_llm import create_cli_model
 from app.core.config import Settings, get_settings
+from app.core.usage import TokenUsage, metering
 
 _SAUCEDEMO_PASSWORD = os.getenv("SAUCEDEMO_PASSWORD", "secret_sauce")
 SAUCEDEMO_PERSONAS = frozenset(
@@ -1440,6 +1441,7 @@ async def stream_parallel_suite(
         model_tag = f"{assigned_req.model_pairing.provider}:{assigned_req.model_pairing.browser_model}"
         role_pw = tuple(c.password for c in assigned_req.role_credentials if c.password)
         outcome_seen = "agent_blocked"
+        tc_meter = TokenUsage()  # this case's LLM spend (also counted by the run's meter)
         try:
             await event_queue.put(
                 {
@@ -1467,51 +1469,54 @@ async def stream_parallel_suite(
                 }
             )
             agent = agent_factory()
-            async for ev in agent.stream_run(assigned_req):
-                await event_queue.put(ev)
-                if ev["event"] == "browser.step_completed":
-                    d = ev["data"]
-                    await event_queue.put(
-                        {
-                            "event": "swarm.agent_status",
-                            "data": {
-                                "agent": worker_name,
-                                "role": "Browser Runner",
-                                "model": model_tag,
-                                "status": "working",
-                                "detail": f"{assigned_req.test_id} · Step {d['step']}/{assigned_req.max_steps} · {d['action']} {d.get('target') or ''}",
-                                "timestamp": _now_iso(),
-                            },
-                        }
-                    )
-                elif ev["event"] == "browser.completed":
-                    d = ev["data"]
-                    outcome_seen = str(d.get("outcome") or "agent_blocked")
-                    if sequential:
-                        shared_context.update(d.get("captured_vars") or {})
-                    if playbook is not None:
-                        parsed_res = BrowserRunResult.model_validate(d)
-                        reusable = playbook.extract_reusable_notes(
-                            parsed_res,
-                            secrets=(assigned_req.login_password or "", _SAUCEDEMO_PASSWORD, _PST_DEMO_PASSWORD, *role_pw),
+            with metering(tc_meter):
+                async for ev in agent.stream_run(assigned_req):
+                    if ev["event"] == "browser.completed":
+                        ev = {**ev, "data": {**ev["data"], "token_usage": tc_meter.model_dump()}}
+                    await event_queue.put(ev)
+                    if ev["event"] == "browser.step_completed":
+                        d = ev["data"]
+                        await event_queue.put(
+                            {
+                                "event": "swarm.agent_status",
+                                "data": {
+                                    "agent": worker_name,
+                                    "role": "Browser Runner",
+                                    "model": model_tag,
+                                    "status": "working",
+                                    "detail": f"{assigned_req.test_id} · Step {d['step']}/{assigned_req.max_steps} · {d['action']} {d.get('target') or ''}",
+                                    "timestamp": _now_iso(),
+                                },
+                            }
                         )
-                        if reusable:
-                            async with playbook_lock:
-                                new_notes = playbook.record_notes(reusable)
-                            if new_notes and on_playbook_update is not None:
-                                await on_playbook_update(new_notes)
-                    await event_queue.put(
-                        {
-                            "event": "swarm.message",
-                            "data": {
-                                "sender": worker_name,
-                                "recipient": "signoff-author",
-                                "kind": "result" if d["outcome"] == "test_passed" else "warning",
-                                "text": f"{assigned_req.test_id} finished as {d['outcome']} in {d['steps_taken']} step(s): {d['evidence_summary'][:140]}",
-                                "timestamp": _now_iso(),
-                            },
-                        }
-                    )
+                    elif ev["event"] == "browser.completed":
+                        d = ev["data"]
+                        outcome_seen = str(d.get("outcome") or "agent_blocked")
+                        if sequential:
+                            shared_context.update(d.get("captured_vars") or {})
+                        if playbook is not None:
+                            parsed_res = BrowserRunResult.model_validate(d)
+                            reusable = playbook.extract_reusable_notes(
+                                parsed_res,
+                                secrets=(assigned_req.login_password or "", _SAUCEDEMO_PASSWORD, _PST_DEMO_PASSWORD, *role_pw),
+                            )
+                            if reusable:
+                                async with playbook_lock:
+                                    new_notes = playbook.record_notes(reusable)
+                                if new_notes and on_playbook_update is not None:
+                                    await on_playbook_update(new_notes)
+                        await event_queue.put(
+                            {
+                                "event": "swarm.message",
+                                "data": {
+                                    "sender": worker_name,
+                                    "recipient": "signoff-author",
+                                    "kind": "result" if d["outcome"] == "test_passed" else "warning",
+                                    "text": f"{assigned_req.test_id} finished as {d['outcome']} in {d['steps_taken']} step(s): {d['evidence_summary'][:140]}",
+                                    "timestamp": _now_iso(),
+                                },
+                            }
+                        )
         except Exception as exc:  # noqa: BLE001
             outcome_seen = "agent_blocked"
             fallback = BrowserRunResult(
@@ -1528,6 +1533,7 @@ async def stream_parallel_suite(
                     f"Unhandled runner exception: {type(exc).__name__}: {exc}",
                     secrets=(assigned_req.login_password or "", _SAUCEDEMO_PASSWORD, *role_pw),
                 ),
+                token_usage=tc_meter.model_dump(),
             )
             await event_queue.put({"event": "browser.completed", "data": fallback.model_dump(mode="json")})
         finally:

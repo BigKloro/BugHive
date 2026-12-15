@@ -247,3 +247,4 @@ class BrowserRunResult(BaseModel):
     api_logs: list[dict[str, Any]] = Field(default_factory=list)
     api_check_results: list[dict[str, Any]] = Field(default_factory=list)
     captured_vars: dict[str, str] = Field(default_factory=dict)
+    token_usage: dict[str, Any] = Field(default_factory=dict)  # app.core.usage.TokenUsage dump

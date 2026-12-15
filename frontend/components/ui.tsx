@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
-import type { BrowserOutcome, ExportMeta, ModelPairing, RtmStatus, Severity, Verdict } from "@/types/api";
+import type { BrowserOutcome, ExportMeta, ModelPairing, RtmStatus, Severity, TokenUsage, Verdict } from "@/types/api";
 import { artifactUrl } from "@/lib/api";
 
 // ---- Icons (16px, currentColor) ----
@@ -313,6 +313,18 @@ export function errorMessage(e: unknown): string {
 export function fmtElapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** Every token the model processed: fresh input + cache reads/writes + output. */
+export function usageTokens(u?: Partial<TokenUsage> | null): number {
+  if (!u) return 0;
+  return (u.input_tokens ?? 0) + (u.cache_read_tokens ?? 0) + (u.cache_write_tokens ?? 0) + (u.output_tokens ?? 0);
+}
+
+export function fmtTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(Math.round(n));
 }
 
 // ---- Per-browser preferences (theme, default models, export metadata). Never credentials. ----
