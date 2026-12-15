@@ -647,6 +647,7 @@ export default function Execute({
   const concurrency = agy ? "1" : picked;
   const [ignoreHttps, setIgnoreHttps] = useState(false);
   const [fullPageShots, setFullPageShots] = useState(false);
+  const [maskPii, setMaskPii] = useState(false);
   const [fixtures, setFixtures] = useState<FixtureInfo[]>([]);
   const [fixtureError, setFixtureError] = useState<string | null>(null);
   const [fixtureBusy, setFixtureBusy] = useState(false);
@@ -1065,6 +1066,7 @@ export default function Execute({
       max_steps: maxSteps,
       ignore_https_errors: ignoreHttps,
       full_page_screenshots: fullPageShots,
+      mask_pii_screenshots: maskPii,
     };
     if (username.trim()) req.login_username = username.trim();
     if (password) req.login_password = password;
@@ -1611,6 +1613,13 @@ export default function Execute({
           <span className="d">Capture the whole scrollable page in evidence (larger files).</span>
         </div>
         <Switch label="Full-page screenshots" checked={fullPageShots} onChange={setFullPageShots} />
+      </div>
+      <div className="row">
+        <div>
+          <span className="t">Mask PII in screenshots</span>
+          <span className="d">Blur password, ID, account, phone, email, address and birth-date fields in evidence images.</span>
+        </div>
+        <Switch label="Mask PII in screenshots" checked={maskPii} onChange={setMaskPii} />
       </div>
       <details className="py-2" open={fixtures.length > 0 || undefined}>
         <summary className="flex min-h-9 cursor-pointer items-center font-medium text-acc">

@@ -378,7 +378,9 @@ class PlaywrightBrowserAgent:
             return None
         try:
             return await capture_annotated_screenshot(
-                page, run_dir / filename, bbox=bbox, full_page=request.full_page_screenshots
+                page, run_dir / filename, bbox=bbox,
+                full_page=request.full_page_screenshots,
+                mask_pii=request.mask_pii_screenshots,
             )
         except (PlaywrightError, OSError):
             return None

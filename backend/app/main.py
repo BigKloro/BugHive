@@ -305,6 +305,7 @@ class ExecuteRequest(BaseModel):
     max_steps: int = Field(default=15, ge=1, le=40)  # default 15; hard ceiling 40 for long forms
     ignore_https_errors: bool = False  # opt-in for self-signed staging/UAT certs
     full_page_screenshots: bool = False
+    mask_pii_screenshots: bool = False
     # Transient credentials & DB target: used for this request only, never persisted or echoed.
     login_username: str | None = None
     login_password: SecretStr | None = None
@@ -1391,6 +1392,7 @@ async def execute_test_cases(
             max_steps=body.max_steps,
             ignore_https_errors=body.ignore_https_errors,
             full_page_screenshots=body.full_page_screenshots,
+            mask_pii_screenshots=body.mask_pii_screenshots,
             fixtures_dir=str(fixtures_dir) if fixtures_dir.is_dir() else None,
             model_pairing=pairing,
             login_username=body.login_username or None,
