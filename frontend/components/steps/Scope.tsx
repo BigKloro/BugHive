@@ -91,6 +91,7 @@ interface Props {
   onDismissError: () => void;
   onPatch: (fields: RunUpdate) => Promise<boolean>;
   onIndexed?: () => void;
+  onOpenImport: () => void;
   onGenerate: () => void;
   onDelete: () => void;
 }
@@ -104,6 +105,7 @@ export default function Scope({
   onDismissError,
   onPatch,
   onIndexed,
+  onOpenImport,
   onGenerate,
   onDelete,
 }: Props) {
@@ -254,6 +256,10 @@ export default function Scope({
     if (await flush()) onGenerate();
   };
 
+  const openImport = async () => {
+    if (await flush()) onOpenImport();
+  };
+
   return (
     <PageFrame
       label="Step 1 of 5"
@@ -277,6 +283,15 @@ export default function Scope({
               </span>
             )}
           </BarNote>
+          <button
+            type="button"
+            className="ghost"
+            disabled={locked || importBusy !== null}
+            onClick={() => void openImport()}
+          >
+            <Icon name="upload" size={14} />
+            Import test cases
+          </button>
           <button type="button" className="primary" disabled={locked || importBusy !== null} onClick={() => void generate()}>
             {hasCases ? "Generate again" : "Generate test cases"}
           </button>
@@ -384,6 +399,24 @@ export default function Scope({
               <input id="sc-persona" className="field sm:w-80" value={d.persona} onChange={(e) => change({ persona: e.target.value })} />
             )}
           </div>
+        </div>
+
+        <div className="import-callout" role="region" aria-label="Import existing test cases">
+          <div className="min-w-0 flex-1">
+            <span className="t">Import existing test cases</span>
+            <span className="d">
+              Skip AI generation and load test scripts from Excel (.xlsx), CSV, or Google Drive.
+            </span>
+          </div>
+          <button
+            type="button"
+            className="ghost sm"
+            disabled={locked || importBusy !== null}
+            onClick={() => void openImport()}
+          >
+            <Icon name="sheet" size={14} />
+            Import Excel / Drive
+          </button>
         </div>
 
         <div className="flex flex-wrap items-end justify-between gap-2">

@@ -171,6 +171,7 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, googleJu
   const gsConfigured = Boolean(googleSheets?.configured);
   const gsConnected = Boolean(googleSheets?.connected);
   const gsMode = googleSheets?.mode ?? null;
+  const gsNeedsImportScope = gsConnected && gsMode === "oauth" && googleSheets?.can_import === false;
 
   return (
     <PageFrame
@@ -193,12 +194,20 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, googleJu
       <p className="hint">Used for new runs in this browser.</p>
       {catalog && effectivePairing ? <ModelPairingPicker catalog={catalog} value={effectivePairing} onChange={setPairing} /> : <p className="hint">Loading providers…</p>}
 
-      <h2 className="h2">Google Sheets integration</h2>
-      <p className="hint">Export 4-sheet SIT test scripts directly to Google Drive.</p>
+      <h2 className="h2">Google Drive &amp; Sheets integration</h2>
+      <p className="hint">Export SIT scripts to Google Sheets and import test cases from Google Drive.</p>
       {googleJustConnected && !notice && (
         <div className="banner ok" role="status">
           <Icon name="check" />
           <span>Google Drive connected.</span>
+        </div>
+      )}
+      {gsNeedsImportScope && (
+        <div className="banner warn" role="status">
+          <Icon name="warn" />
+          <span>
+            <b>Drive read permission missing.</b> Your existing Google OAuth token can export sheets, but needs read access to browse and import private Drive files (public links still work).
+          </span>
         </div>
       )}
       <div className="rows">
@@ -227,6 +236,12 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, googleJu
               <button type="button" className="ghost sm" disabled={busy !== null} onClick={() => void connectGoogle()}>
                 <Icon name="external" size={14} />
                 {busy === "google" ? "Connecting…" : "Connect Google Drive"}
+              </button>
+            )}
+            {gsNeedsImportScope && (
+              <button type="button" className="ghost sm" disabled={busy !== null} onClick={() => void connectGoogle()}>
+                <Icon name="external" size={14} />
+                {busy === "google" ? "Reconnecting…" : "Reconnect for Drive import"}
               </button>
             )}
             {gsConnected && gsMode === "oauth" && (

@@ -34,6 +34,7 @@ export interface GoogleSheetsStatus {
   configured: boolean;
   connected: boolean;
   mode: "oauth" | "service_account" | null;
+  can_import?: boolean;
 }
 
 export interface HealthResponse {
@@ -51,7 +52,7 @@ export interface HealthResponse {
 export type Preset = "saucedemo" | "practicesoftwaretesting" | "uitestingplayground" | "custom";
 export type RunStatus = "draft" | "generating" | "planned" | "executing" | "completed" | "signed_off";
 export type Severity = "critical" | "high" | "medium" | "low";
-/** "happy_path" | "edge_boundary" | "negative_auth" from the swarm, "manual" for human-added cases. */
+/** "happy_path" | "edge_boundary" | "negative_auth" from the swarm, "manual" for human-added cases, "imported" for spreadsheet imports. */
 export type Dimension = string;
 export type Verdict = "GO" | "CONDITIONAL_GO" | "NO_GO";
 
@@ -238,6 +239,85 @@ export interface GoogleSheetsExportResponse {
   spreadsheet_id: string;
   url: string;
   title: string;
+}
+
+export interface DriveFileItem {
+  id: string;
+  name: string;
+  mime_type: string;
+  modified_time: string;
+  web_view_link: string | null;
+}
+
+export interface DriveFilesResponse {
+  files: DriveFileItem[];
+}
+
+export type ImportField =
+  | "test_id"
+  | "title"
+  | "navigation_goal"
+  | "expected_observable_assertion"
+  | "preconditions"
+  | "severity"
+  | "dimension"
+  | "persona"
+  | "source_req_ids"
+  | "status"
+  | "review_note";
+
+export interface ImportPreviewCase {
+  row_number: number;
+  test_id: string;
+  dimension: Dimension;
+  title: string;
+  severity: Severity;
+  persona: string;
+  preconditions: string;
+  navigation_goal: string;
+  expected_observable_assertion: string;
+  source_req_ids: string[];
+  approved: boolean;
+  review_note: string;
+  valid: boolean;
+  issues: string[];
+}
+
+export interface ImportStats {
+  total_rows: number;
+  valid_count: number;
+  invalid_count: number;
+  approved_count: number;
+  skipped_count: number;
+}
+
+export interface ImportPreviewResponse {
+  source_type: "excel" | "csv" | "google_drive";
+  source_name: string;
+  source_url: string | null;
+  auth_mode: "oauth" | "service_account" | "public_link" | null;
+  available_sheets: string[];
+  selected_sheet: string;
+  header_row: number;
+  detected_headers: string[];
+  column_mapping: Record<string, string | null>;
+  test_cases: ImportPreviewCase[];
+  requirements: Requirement[];
+  warnings: string[];
+  stats: ImportStats;
+}
+
+export interface DriveImportPreviewRequest {
+  url_or_id: string;
+  sheet_name?: string | null;
+  column_mapping?: Record<string, string | null> | null;
+}
+
+export interface ImportCommitRequest {
+  mode: "replace" | "append";
+  test_cases: TestCaseInput[];
+  requirements?: Requirement[];
+  source_note?: SpecNote | null;
 }
 
 export interface Run {
