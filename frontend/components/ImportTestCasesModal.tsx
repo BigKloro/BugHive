@@ -31,6 +31,7 @@ const MAPPING_FIELDS: ReadonlyArray<readonly [ImportField, string]> = [
   ["db_query", "DB Query (SQL)"],
   ["db_expected", "DB Expected"],
   ["api_check", "API Check"],
+  ["api_request", "API Request (JSON)"],
 ];
 
 const AUTH_MODE_LABEL: Record<"oauth" | "service_account" | "public_link", string> = {
@@ -895,13 +896,17 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                                   {tc.imported_status && (
                                     <span className="tag">Sheet: {tc.imported_status}</span>
                                   )}
-                                  {tcMode !== "ui" && (
+                                  {(tcMode === "db_only" || tcMode === "ui_db") && (
                                     <Pill tone="acc">
                                       {tcMode === "db_only" ? "DB Only" : "UI + DB"}
                                       {dbCount > 0 ? ` · ${dbCount}` : ""}
                                     </Pill>
                                   )}
-                                  {apiCount > 0 && <Pill tone="acc">API · {apiCount}</Pill>}
+                                  {apiCount > 0 && (
+                                    <Pill tone="acc">
+                                      {tcMode === "api_only" ? "API Only" : "API"} · {apiCount}
+                                    </Pill>
+                                  )}
                                 </div>
                                 {!tc.valid && tc.issues.length > 0 && (
                                   <div className="mt-1 flex flex-wrap gap-1">
@@ -920,7 +925,8 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                               </td>
                               <td className="max-w-52">
                                 <div className="line-clamp-2 text-mute" title={tc.navigation_goal}>
-                                  {tc.navigation_goal || (tcMode === "db_only" ? "DB checks only" : "—")}
+                                  {tc.navigation_goal ||
+                                    (tcMode === "db_only" ? "DB checks only" : tcMode === "api_only" ? "API checks only" : "—")}
                                 </div>
                               </td>
                               <td className="max-w-52">

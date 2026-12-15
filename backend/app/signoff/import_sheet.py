@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 from datetime import date, datetime
 from pathlib import Path
@@ -49,6 +50,7 @@ ImportField = Literal[
     "db_query",
     "db_expected",
     "api_check",
+    "api_request",
 ]
 
 _CORE_IMPORT_FIELDS: tuple[ImportField, ...] = (
@@ -69,7 +71,7 @@ _DB_IMPORT_FIELDS: tuple[ImportField, ...] = (
     "db_query",
     "db_expected",
 )
-_API_IMPORT_FIELDS: tuple[ImportField, ...] = ("api_check",)
+_API_IMPORT_FIELDS: tuple[ImportField, ...] = ("api_check", "api_request")
 _IMPORT_FIELDS: tuple[ImportField, ...] = (
     *_CORE_IMPORT_FIELDS,
     *_DB_IMPORT_FIELDS,
@@ -382,6 +384,15 @@ _FIELD_SYNONYMS: dict[ImportField, tuple[str, ...]] = {
         "api contract",
         "validasi api",
     ),
+    "api_request": (
+        "api request",
+        "api request body",
+        "request body",
+        "request payload",
+        "api payload",
+        "payload",
+        "request api",
+    ),
 }
 
 _DB_HEADER_TOKEN_RE = re.compile(r"\b(?:db|sql|database)\b")
@@ -397,6 +408,7 @@ _API_STATUS_RE = re.compile(r"^(\d{3})(?:\s+(.*))?$")
 _API_BAD_INT_STATUS_RE = re.compile(r"^\d+(?:\s+|$)")
 _API_NOT_NULL_RE = re.compile(r"(?i)^([$\w.\[\]-]+)\s+(?:is\s+)?(?:not_null|not\s+null)$")
 _API_EXISTS_RE = re.compile(r"(?i)^([$\w.\[\]-]+)\s+exists$")
+_API_NOT_EXISTS_RE = re.compile(r"(?i)^([$\w.\[\]-]+)\s+(?:not_exists|not\s+exists|does\s+not\s+exist)$")
 _API_CONTAINS_RE = re.compile(r"(?i)^([$\w.\[\]-]+)\s+contains\s+(.+)$")
 _API_EQUALS_KW_RE = re.compile(r"(?i)^([$\w.\[\]-]+)\s+equals\s+(.+)$")
 _API_EQUALS_OP_RE = re.compile(r"^([$\w.\[\]-]+)\s*==?\s*(.+)$")
@@ -1280,6 +1292,8 @@ def _normalize_execution_mode(raw: str) -> ExecutionMode | None:
         return None
     if norm in {"db only", "db", "database only", "sql only", "sql"}:
         return "db_only"
+    if norm in {"api only", "api", "rest", "rest only", "api test", "endpoint", "backend api"}:
+        return "api_only"
     if norm in {"ui db", "ui and db", "ui plus db", "hybrid", "ui database"}:
         return "ui_db"
     if norm in {"ui", "ui only", "browser", "browser only"}:
@@ -1395,6 +1409,7 @@ def _parse_single_api_check(raw_part: str, *, check_id: str) -> ApiCheckSpec | N
 
     if tail:
         m_nn = _API_NOT_NULL_RE.match(tail)
+        m_nx = _API_NOT_EXISTS_RE.match(tail)
         m_ex = _API_EXISTS_RE.match(tail)
         m_ct = _API_CONTAINS_RE.match(tail)
         m_eq_kw = _API_EQUALS_KW_RE.match(tail)
@@ -1402,6 +1417,9 @@ def _parse_single_api_check(raw_part: str, *, check_id: str) -> ApiCheckSpec | N
         if m_nn:
             json_path = m_nn.group(1).strip()
             operator = "not_null"
+        elif m_nx:
+            json_path = m_nx.group(1).strip()
+            operator = "not_exists"
         elif m_ex:
             json_path = m_ex.group(1).strip()
             operator = "exists"
@@ -1446,6 +1464,28 @@ def _parse_single_api_check(raw_part: str, *, check_id: str) -> ApiCheckSpec | N
         operator=operator,
         expected_value=expected_value,
     )
+
+
+def _parse_api_request_cell(raw: str) -> tuple[dict[str, Any], str | None]:
+    """Parse the optional API request cell: JSON {"headers", "query_params", "json_body"} for api_only."""
+    text = (raw or "").strip()
+    if not text:
+        return {}, None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}, 'API request must be JSON like {"headers": {...}, "json_body": {...}}.'
+    if not isinstance(data, dict) or set(data) - {"headers", "query_params", "json_body"}:
+        return {}, "API request keys must be headers, query_params and/or json_body."
+    out: dict[str, Any] = {}
+    for key in ("headers", "query_params"):
+        if key in data:
+            if not isinstance(data[key], dict):
+                return {}, f"API request '{key}' must be an object."
+            out[key] = {str(k): str(v) for k, v in data[key].items()}
+    if "json_body" in data:
+        out["json_body"] = data["json_body"]
+    return out, None
 
 
 def _parse_api_checks_cell(
@@ -1718,6 +1758,7 @@ def parse_spreadsheet(
         db_query_raw = _get_val(row, col_idx["db_query"])
         db_expected_raw = _get_val(row, col_idx["db_expected"])
         api_check_raw = _get_val(row, col_idx["api_check"])
+        api_request_raw = _get_val(row, col_idx["api_request"])
 
         # Skip stray footer/annotation rows that lack core test-case fields and DB query.
         if not any((tc_id_raw, title_raw, steps_raw, expected_raw, db_query_raw)):
@@ -1782,6 +1823,7 @@ def parse_spreadsheet(
                 "db_query": db_query_raw,
                 "db_expected": db_expected_raw,
                 "api_check": api_check_raw,
+                "api_request": api_request_raw,
             }
         )
 
@@ -1831,7 +1873,15 @@ def parse_spreadsheet(
         db_expected = item["db_expected"].strip()
         db_checks: list[DbCheckSpec] = []
 
-        if db_query:
+        api_check_raw = item["api_check"].strip()
+        is_api_only = explicit_mode == "api_only" or (
+            explicit_mode is None and not db_query and api_check_raw and not goal and not expected
+        )
+        if is_api_only:
+            exec_mode = "api_only"
+            if db_query:
+                warnings.append(f"Row {item['row_number']} ({final_id}): DB query ignored for api_only case.")
+        elif db_query:
             if explicit_mode == "db_only" or (not goal and not expected):
                 exec_mode: ExecutionMode = "db_only"
             else:
@@ -1868,7 +1918,6 @@ def parse_spreadsheet(
             exec_mode = "ui"
 
         api_checks: list[ApiCheckSpec] = []
-        api_check_raw = item["api_check"].strip()
         if api_check_raw:
             if exec_mode == "db_only":
                 warnings.append(
@@ -1883,7 +1932,20 @@ def parse_spreadsheet(
                 api_checks = parsed_api
                 warnings.extend(api_warns)
 
-        if exec_mode != "db_only":
+        if exec_mode == "api_only":
+            request_fields, request_issue = _parse_api_request_cell(item["api_request"])
+            if request_issue:
+                issues.append(request_issue)
+            api_checks = [c.model_copy(update=request_fields) for c in api_checks]
+            if not api_checks:
+                issues.append("API check is required when execution_mode is 'api_only'.")
+            for chk in api_checks:
+                if chk.method == "ANY" or "*" in chk.path_pattern:
+                    issues.append(f"API check '{chk.path_pattern}' needs a method and a concrete path for api_only.")
+        elif item["api_request"].strip():
+            warnings.append(f"Row {item['row_number']} ({final_id}): API request ignored (only used by api_only).")
+
+        if exec_mode not in {"db_only", "api_only"}:
             if len(goal) < 5:
                 issues.append("Test steps / navigation goal must be at least 5 characters.")
             if len(expected) < 5:
