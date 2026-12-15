@@ -213,3 +213,30 @@ class LoopDetector:
 
     def reset(self) -> None:
         self._counts.clear()
+
+
+# Cross-TC context (sequential flows): only short, non-secret identifiers may be carried forward.
+_CAPTURE_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+_SECRETISH_KEY_PARTS = frozenset(
+    {"password", "passwd", "pwd", "pass", "token", "secret", "key", "apikey", "cookie", "session",
+     "auth", "otp", "pin", "cvv", "cvc", "card", "credential", "credentials"}
+)
+MAX_CAPTURED_VARS = 10
+
+
+def is_safe_capture_key(key: str) -> bool:
+    return bool(_CAPTURE_KEY_RE.match(key)) and not (set(key.split("_")) & _SECRETISH_KEY_PARTS)
+
+
+def sanitize_captured_vars(raw: dict[str, Any] | None, secrets: Iterable[str] = ()) -> dict[str, str]:
+    """Keep up to 10 `snake_case -> short value` pairs; drop secret-looking keys and any value holding a secret."""
+    live = [s for s in secrets if s]
+    out: dict[str, str] = {}
+    for k, v in (raw or {}).items():
+        key, val = str(k).strip().lower(), str(v).strip()
+        if not is_safe_capture_key(key) or not val or len(val) > 200 or any(s in val for s in live):
+            continue
+        out[key] = val
+        if len(out) >= MAX_CAPTURED_VARS:
+            break
+    return out

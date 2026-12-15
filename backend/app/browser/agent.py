@@ -44,6 +44,7 @@ from app.browser.guardrails import (
     check_payment_safety,
     clamp_max_steps,
     mask_sensitive_text,
+    sanitize_captured_vars,
     validate_allowed_url,
 )
 from app.browser.playbook import SitePlaybook, sanitize_site_note
@@ -178,6 +179,7 @@ GOAL-DRIVEN ADAPTIVE EXECUTION (flexibility on the PATH):
 - Multi-field forms: prefer `action="fill_form"` with `fields=[{"element_id": ..., "text_value": ...}, ...]` to fill multiple fields in a single step!
 - Disabled / read-only controls: visible `disabled` or `readonly` elements appear in Interactive Elements. NEVER try to click/fill a `disabled` control; check if prerequisite fields are needed or if `disabled` itself satisfies a validation/read-only assertion.
 - Keystroke-gated inputs: if `fill` leaves a submit button disabled or an autocomplete/typeahead box shows no suggestions, use `action="type_text"` (types key by key), then `wait` and pick the suggestion.
+- Sequential flows: when you finish with outcome='test_passed' after creating a record, put its visible identifiers in `captured_vars` (e.g. {"record_id": "APP-1042"}; snake_case keys, never passwords/tokens/OTPs). Values listed under Upstream Flow Context came from earlier tests: use them to find that record, never invent them.
 - File uploads: use `action="upload_file"` on the `type=file` input with `text_value` set to one of the listed Upload Fixtures filenames (never a path).
 - Loading / SPA delays: if `Loading Indicators` are shown or a transition is pending, use `action="wait"` (text_value in ms, e.g. "1500"). Use `press_key` ("Tab" or "Enter") for blur-triggered validations or keyboard submits, and `dblclick` for table rows that open on double-click.
 - Record `deviation_note` whenever you observe material UI drift from the test wording (e.g., button labeled differently, disabled button instead of inline error text, unexpected HTTP 4xx/5xx side effect) so QA/BA reviewers see the caveat.
@@ -322,6 +324,10 @@ class PlaywrightBrowserAgent:
                 "(use action='upload_file' on a file input with text_value=<one of these filenames>)"
             )
 
+        if request.upstream_context:
+            pairs = ", ".join(f"{k}={v}" for k, v in list(request.upstream_context.items())[:10])
+            cred_hint += f"\nUpstream Flow Context (from earlier tests in this sequential flow): {pairs}"
+
         site_mem_block = ""
         if request.site_memory_notes:
             notes_lines = "\n".join(f"  - {n}" for n in request.site_memory_notes[:8])
@@ -447,6 +453,7 @@ class PlaywrightBrowserAgent:
         last_warning: str | None = None
         login_elapsed_ms: float | None = None
         final_outcome: FinalBrowserOutcome | None = None
+        captured_vars: dict[str, str] = {}
         failure_reason: FailureReason | None = None
         evidence_summary = ""
         blocker_action_needed: str | None = None
@@ -721,6 +728,7 @@ class PlaywrightBrowserAgent:
                                     evidence_summary = resolved
                             elif decision.outcome == "test_passed":
                                 final_outcome = "test_passed"
+                                captured_vars = sanitize_captured_vars(decision.captured_vars, secrets)
                                 evidence_summary = safe_evidence.strip() or safe_thought.strip() or f"Verified on {snapshot.url_path}."
                             else:
                                 final_outcome = "agent_blocked"
@@ -1376,6 +1384,7 @@ class PlaywrightBrowserAgent:
             blocker_action_needed=blocker_action_needed,
             learned_site_notes=list(deviation_notes),
             api_logs=[entry.model_dump(mode="json") for entry in api_logs],
+            captured_vars=captured_vars,
         )
         yield {"event": "browser.completed", "data": result.model_dump(mode="json")}
 
@@ -1423,10 +1432,13 @@ async def stream_parallel_suite(
 
     event_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
     playbook_lock = asyncio.Lock()
+    shared_context: dict[str, str] = {}  # sequential only: captured_vars flow forward
 
     async def _run_one(req: BrowserRunRequest) -> str:
         worker_name = await slot_queue.get()
         updates: dict[str, Any] = {"worker_name": worker_name}
+        if sequential and shared_context:
+            updates["upstream_context"] = {**req.upstream_context, **shared_context}
         if playbook is not None and not req.site_memory_notes:
             async with playbook_lock:
                 updates["site_memory_notes"] = playbook.snapshot_notes()
@@ -1481,6 +1493,8 @@ async def stream_parallel_suite(
                 elif ev["event"] == "browser.completed":
                     d = ev["data"]
                     outcome_seen = str(d.get("outcome") or "agent_blocked")
+                    if sequential:
+                        shared_context.update(d.get("captured_vars") or {})
                     if playbook is not None:
                         parsed_res = BrowserRunResult.model_validate(d)
                         reusable = playbook.extract_reusable_notes(
