@@ -370,7 +370,8 @@ export type ImportField =
   | "execution_mode"
   | "db_query"
   | "db_expected"
-  | "api_check";
+  | "api_check"
+  | "api_request";
 
 export interface FixtureInfo {
   name: string;
