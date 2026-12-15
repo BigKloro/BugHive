@@ -152,7 +152,7 @@ class BrowserRunRequest(BaseModel):
     preconditions: str = ""
     start_url: str = Field(..., min_length=4)
     extra_allowed_hosts: list[str] = Field(default_factory=list)
-    max_steps: int = Field(default=15, ge=1, le=15)
+    max_steps: int = Field(default=15, ge=1, le=40)
     headless: bool = True
     readonly_mode: bool = False
     save_screenshots: bool = True
@@ -190,7 +190,7 @@ class BrowserRunRequest(BaseModel):
             expected_observable_assertion=str(tc["expected_observable_assertion"]),
             start_url=start_url,
             extra_allowed_hosts=list(extra_allowed_hosts or []),
-            max_steps=min(max_steps, 15),
+            max_steps=max(1, min(max_steps, 40)),
             headless=headless,
             readonly_mode=readonly_mode,
             worker_name=worker_name,
@@ -212,7 +212,7 @@ class BrowserRunResult(BaseModel):
     outcome: FinalBrowserOutcome
     failure_reason: FailureReason | None = None
     steps_taken: int = Field(..., ge=0)
-    max_steps: int = Field(..., ge=1, le=15)
+    max_steps: int = Field(..., ge=1, le=40)
     evidence_summary: str
     console_errors: list[str] = Field(default_factory=list)
     trajectory: list[StepRecord] = Field(default_factory=list)

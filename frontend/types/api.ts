@@ -517,6 +517,7 @@ export interface ExecuteRequest {
   stop_on_failure?: boolean;
   headless: boolean;
   readonly_mode?: boolean;
+  max_steps?: number;
   login_username?: string;
   login_password?: string;
   role_credentials?: { role: string; username: string; password: string }[];
@@ -633,6 +634,7 @@ export interface BrowserStepData extends StepRecord {
   test_case_id: string;
   test_id: string;
   worker_name: string;
+  max_steps?: number;
 }
 
 export interface BrowserCompletedData {

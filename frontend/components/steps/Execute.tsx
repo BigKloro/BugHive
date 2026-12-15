@@ -31,7 +31,7 @@ import {
   Switch,
 } from "@/components/ui";
 
-const MAX_STEPS = 15;
+const STEP_BUDGETS = ["15", "25", "40"] as const; // server hard ceiling is 40
 
 type ScopeMode = "all" | "story" | "category" | "flow";
 type StatusFilter = "all" | "not_run" | "failed_blocked";
@@ -644,6 +644,8 @@ export default function Execute({
   const agy = run.model_pairing.provider === "agy";
   const [picked, setPicked] = useState<"1" | "2" | "3">("2");
   const concurrency = agy ? "1" : picked;
+  const [stepBudget, setStepBudget] = useState<(typeof STEP_BUDGETS)[number]>("15");
+  const maxSteps = Number(stepBudget);
   const [headless, setHeadless] = useState(true);
   const [readonlyMode, setReadonlyMode] = useState(false);
   const [username, setUsername] = useState("");
@@ -1033,6 +1035,7 @@ export default function Execute({
       stop_on_failure: stopEarly,
       headless,
       readonly_mode: readonlyMode,
+      max_steps: maxSteps,
     };
     if (username.trim()) req.login_username = username.trim();
     if (password) req.login_password = password;
@@ -1539,6 +1542,18 @@ export default function Execute({
       )}
       <div className="row">
         <div>
+          <span className="t">Max steps per test</span>
+          <span className="d">15 fits most tests. Raise for long multi-screen forms; each step is one model call.</span>
+        </div>
+        <Segmented
+          label="Max steps per test"
+          options={STEP_BUDGETS.map((v) => [v, v] as const)}
+          value={stepBudget}
+          onChange={setStepBudget}
+        />
+      </div>
+      <div className="row">
+        <div>
           <span className="t">Headless</span>
           <span className="d">Hide the browser windows while tests run.</span>
         </div>
@@ -1663,7 +1678,8 @@ export default function Execute({
   const liveRows = planIds.map((id) => {
     const tc = run.test_cases.find((t) => t.id === id);
     const res = view.results[id];
-    const lastStep = view.steps.filter((s) => s.test_case_id === id).at(-1)?.step;
+    const last = view.steps.filter((s) => s.test_case_id === id).at(-1);
+    const lastStep = last?.step;
     return (
       <div key={id} className="res">
         <span className="mono">{tc?.test_id ?? id}</span>
@@ -1671,7 +1687,7 @@ export default function Execute({
         {res ? (
           <OutcomeBadge outcome={res.outcome} extra={outcomeExtra(res)} />
         ) : lastStep ? (
-          <OutcomeBadge outcome="in_progress" extra={` · step ${lastStep} of ${MAX_STEPS}`} />
+          <OutcomeBadge outcome="in_progress" extra={` · step ${lastStep} of ${last?.max_steps ?? maxSteps}`} />
         ) : (
           <Pill icon="clock">Queued</Pill>
         )}
@@ -1685,7 +1701,7 @@ export default function Execute({
   const barSummary = allDbOnly
     ? "Read-only database checks only"
     : [
-        `Up to ${selectedCaseIds.length * MAX_STEPS} model calls`,
+        `Up to ${selectedCaseIds.length * maxSteps} model calls`,
         effectiveOrder === "sequential" ? "Sequential" : `×${concurrency} parallel`,
         readonlyMode ? "Read-only" : null,
       ]
@@ -1791,7 +1807,7 @@ export default function Execute({
             <span>
               {allDbOnly
                 ? "No results yet. Read-only SQL checks run directly against the selected database target."
-                : `No results yet. Each browser test takes up to ${MAX_STEPS} model calls.`}
+                : `No results yet. Each browser test takes up to ${maxSteps} model calls.`}
             </span>
           </div>
         </>

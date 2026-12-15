@@ -10,7 +10,7 @@ Read context/DECISIONS.md before changing a design choice.
 - Route all LLM calls through local subscription CLIs (`claude_code` via `claude -p` or `agy` via `agy -p`) with configurable per-role model pairing; do not require paid API keys or Docker.
 - Keep the LangGraph test-generation pipeline slim and readable, and surface live agent execution in a Swarm-style visualizer.
 - Allow parallel Playwright browser test execution against either the built-in SauceDemo demo preset or any user-supplied target URL.
-- Enforce Browser Agent safety limits on every run: max step cap (`15`), state-action loop detection, per-run dynamic host allowlist locked to the target URL origin (plus explicit user-allowed hosts), no real payment interactions, `<untrusted_page_data>` prompt-injection delimiters, and `[REDACTED]` password masking.
+- Enforce Browser Agent safety limits on every run: max step budget (default `15`, per-run override up to a hard ceiling of `40`), state-action loop detection, per-run dynamic host allowlist locked to the target URL origin (plus explicit user-allowed hosts), no real payment interactions, `<untrusted_page_data>` prompt-injection delimiters, and `[REDACTED]` password masking.
 - Compute SIT Sign-Off verdicts (`GO`, `CONDITIONAL_GO`, `NO_GO`) and the Requirement Traceability Matrix deterministically from real execution artifacts; never let an LLM fabricate test results.
 
 ## Gotchas (verified)

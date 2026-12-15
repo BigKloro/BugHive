@@ -302,6 +302,7 @@ class ExecuteRequest(BaseModel):
     stop_on_failure: bool = False
     headless: bool = True
     readonly_mode: bool = False
+    max_steps: int = Field(default=15, ge=1, le=40)  # default 15; hard ceiling 40 for long forms
     # Transient credentials & DB target: used for this request only, never persisted or echoed.
     login_username: str | None = None
     login_password: SecretStr | None = None
@@ -1314,6 +1315,7 @@ async def execute_test_cases(
             extra_allowed_hosts=run["extra_allowed_hosts"],
             headless=body.headless,
             readonly_mode=body.readonly_mode,
+            max_steps=body.max_steps,
             model_pairing=pairing,
             login_username=body.login_username or None,
             login_password=password,
