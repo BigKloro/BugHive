@@ -7,11 +7,13 @@ or `agy -p` with `--output-format json` and `--json-schema` for structured outpu
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -111,9 +113,26 @@ def _build_agy_args(
     return args
 
 
-def _parse_claude_output(stdout: bytes, structured: bool) -> Any:
+def _log_usage(out: dict[str, Any], model: str) -> None:
+    """Opt-in: append one JSONL line per CLI call to $BUGHIVE_USAGE_LOG (token / cost accounting)."""
+    path = os.getenv("BUGHIVE_USAGE_LOG")
+    if not path:
+        return
+    line = {
+        "ts": time.time(),
+        "model": model,
+        "usage": out.get("usage") or {},
+        "total_cost_usd": out.get("total_cost_usd"),
+        "duration_ms": out.get("duration_ms"),
+    }
+    with contextlib.suppress(OSError), open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(line) + "\n")
+
+
+def _parse_claude_output(stdout: bytes, structured: bool, model: str = "") -> Any:
     raw_text = stdout.decode("utf-8", errors="replace").strip()
     out = json.loads(raw_text)
+    _log_usage(out, model)
     if out.get("is_error"):
         raise RuntimeError(f"claude -p failed: {str(out.get('result'))[:300]}")
     if structured:
@@ -165,7 +184,7 @@ def run_cli(
             raise RuntimeError(
                 f"claude -p exit {proc.returncode}: {proc.stderr.decode(errors='replace')[:300]}"
             )
-        return _parse_claude_output(proc.stdout, structured=schema is not None)
+        return _parse_claude_output(proc.stdout, structured=schema is not None, model=model)
 
     with tempfile.TemporaryDirectory(prefix="bughive_agy_") as tmp_dir:
         schema_path: Path | None = None
@@ -217,7 +236,7 @@ async def arun_cli(
             raise RuntimeError(
                 f"claude -p exit {proc.returncode}: {stderr.decode(errors='replace')[:300]}"
             )
-        return _parse_claude_output(stdout, structured=schema is not None)
+        return _parse_claude_output(stdout, structured=schema is not None, model=model)
 
     with tempfile.TemporaryDirectory(prefix="bughive_agy_") as tmp_dir:
         schema_path: Path | None = None

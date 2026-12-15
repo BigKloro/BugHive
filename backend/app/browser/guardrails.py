@@ -244,7 +244,8 @@ def sanitize_captured_vars(raw: dict[str, Any] | None, secrets: Iterable[str] = 
 
 
 # Read-only mode: block every write except logging in/out and GraphQL queries.
-_READONLY_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# QUERY = safe, idempotent read method with a body (IETF httpbis draft); real SPAs use it for search.
+_READONLY_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "QUERY"})
 # The LAST path segment must be an auth verb (`/api/auth/login`, `/oauth/token`), so
 # `/auth/users/12/delete` no longer slips through because some segment says "auth".
 _READONLY_AUTH_LAST_SEGMENTS = frozenset(
@@ -286,6 +287,8 @@ def is_readonly_request_allowed(method: str, url: str, body: str | None = None) 
     segments = [seg.lower() for seg in (urlparse(url or "").path or "").split("/") if seg]
     if not segments:
         return False
+    if segments[0] == "cdn-cgi":  # Cloudflare's own endpoints (bot challenge, beacons), never app writes
+        return True
     if segments[-1] in _GRAPHQL_LAST_SEGMENTS:
         return _graphql_is_query_only(body)
     return segments[-1] in _READONLY_AUTH_LAST_SEGMENTS and not (set(segments) & _READONLY_WRITE_SEGMENTS)
