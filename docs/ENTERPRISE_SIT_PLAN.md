@@ -108,7 +108,9 @@ Each milestone below is designed to ship independently as a small, verifiable PR
 
 ---
 
-### Milestone 2D — Screenshot PII Auto-Masking / Blur
+### Milestone 2D — Screenshot PII Auto-Masking / Blur (`COMPLETED`)
+
+> Shipped: opt-in `mask_pii_screenshots` (default `OFF`, user decision 2026-12-15). When on, a generic JS pass blurs password inputs, non-empty fields whose label/name/id/placeholder matches PII patterns (EN + ID: NIK/KTP, NPWP, rekening, phone, email, address, DOB...), and the value next to a short PII label; the screenshot is taken and the original `style` attribute is restored exactly. Password blur is part of the same toggle (not always-on); text `[REDACTED]` masking in logs/prompts stays always-on. Execute has a **Mask PII in screenshots** switch. Tests: `backend/tests/test_pii_blur.py`.
 **Problem:** Password values are masked in logs (`[REDACTED]`), but enterprise test screenshots can accidentally capture sensitive personal or financial fields (national IDs, tax IDs, bank account numbers, phone numbers, email addresses, home addresses).
 
 **Scope:**

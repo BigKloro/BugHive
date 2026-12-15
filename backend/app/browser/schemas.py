@@ -159,6 +159,8 @@ class BrowserRunRequest(BaseModel):
     readonly_mode: bool = False
     ignore_https_errors: bool = False
     full_page_screenshots: bool = False
+    # Opt-in (default off): blur passwords + PII-labelled fields while a screenshot is taken.
+    mask_pii_screenshots: bool = False
     # Host path of staged upload fixtures; only bare filenames ever reach the LLM.
     fixtures_dir: str | None = Field(default=None, exclude=True)
     save_screenshots: bool = True
@@ -181,6 +183,7 @@ class BrowserRunRequest(BaseModel):
         readonly_mode: bool = False,
         ignore_https_errors: bool = False,
         full_page_screenshots: bool = False,
+        mask_pii_screenshots: bool = False,
         fixtures_dir: str | None = None,
         max_steps: int = 15,
         worker_name: str = "browser-runner-1",
@@ -204,6 +207,7 @@ class BrowserRunRequest(BaseModel):
             readonly_mode=readonly_mode,
             ignore_https_errors=ignore_https_errors,
             full_page_screenshots=full_page_screenshots,
+            mask_pii_screenshots=mask_pii_screenshots,
             fixtures_dir=fixtures_dir,
             worker_name=worker_name,
             model_pairing=model_pairing or ModelPairingConfig(),

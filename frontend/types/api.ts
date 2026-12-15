@@ -525,6 +525,7 @@ export interface ExecuteRequest {
   max_steps?: number;
   ignore_https_errors?: boolean;
   full_page_screenshots?: boolean;
+  mask_pii_screenshots?: boolean;
   login_username?: string;
   login_password?: string;
   role_credentials?: { role: string; username: string; password: string }[];

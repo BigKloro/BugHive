@@ -493,15 +493,67 @@ def _to_artifact_relative_posix(out_path: Path) -> str:
         return resolved.as_posix()
 
 
+# Generic, domain-agnostic PII labels (EN + ID). Matched against a field's label/name/id/placeholder,
+# or against a short read-only label whose next sibling holds the value.
+_PII_BLUR_JS = r"""
+() => {
+  const re = /\b(national[ _-]?id|id[ _-]?(number|no)|identity|nik|ktp|passport|tax[ _-]?id|npwp|ssn|account[ _-]?(number|no)|acct|rekening|card[ _-]?(number|no)|cvv|phone|telepon|telp|mobile|hp|e-?mail|address|alamat|maiden|ibu kandung|date[ _-]?of[ _-]?birth|dob|tanggal lahir|birth)\b/i;
+  const blur = (el) => {
+    if (el.hasAttribute('data-bh-blur')) return;
+    // Keep the original style attribute verbatim ('\u0000' = had none) so restore is exact.
+    // String attributes only: touching el.style (CSSOM) makes Chromium leave style="" behind.
+    const orig = el.getAttribute('style');
+    el.setAttribute('data-bh-blur', orig === null ? '\u0000' : orig);
+    el.setAttribute('style', (orig ? orig.replace(/;?\s*$/, '; ') : '') + 'filter: blur(8px) !important;');
+  };
+  const hint = (el) => [el.labels && el.labels[0] ? el.labels[0].innerText : '', el.name, el.id,
+    el.placeholder, el.getAttribute('aria-label'), el.autocomplete].filter(Boolean).join(' ');
+  for (const el of document.querySelectorAll('input, textarea, select')) {
+    const type = (el.type || '').toLowerCase();
+    if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image', 'reset'].includes(type)) continue;
+    if (!el.value) continue;
+    if (type === 'password' || re.test(hint(el))) blur(el);
+  }
+  for (const el of document.querySelectorAll('label, dt, th, td, span, strong, b, p, div')) {
+    if (el.children.length) continue;
+    const t = (el.textContent || '').trim();
+    if (!t || t.length > 40 || !re.test(t)) continue;
+    const sib = el.nextElementSibling;
+    if (sib && !sib.matches('input, textarea, select')) blur(sib);
+  }
+}
+"""
+
+_PII_UNBLUR_JS = r"""
+() => {
+  for (const el of document.querySelectorAll('[data-bh-blur]')) {
+    const orig = el.getAttribute('data-bh-blur');
+    el.removeAttribute('data-bh-blur');
+    if (orig === '\u0000') el.removeAttribute('style'); else el.setAttribute('style', orig);
+  }
+}
+"""
+
+
 async def capture_annotated_screenshot(
     page: Page,
     out_path: Path,
     bbox: dict[str, float] | None = None,
     full_page: bool = False,
+    mask_pii: bool = False,
 ) -> str:
-    """Capture viewport (or full-page) PNG, optionally draw a red target highlight box, and save as WebP."""
+    """Capture viewport (or full-page) PNG, optionally draw a red target highlight box, and save as WebP.
+
+    mask_pii (opt-in): blur password + PII-labelled fields only for the capture, then restore the page.
+    """
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    png_bytes = await page.screenshot(type="png", full_page=full_page)
+    if mask_pii:
+        await page.evaluate(_PII_BLUR_JS)
+    try:
+        png_bytes = await page.screenshot(type="png", full_page=full_page)
+    finally:
+        if mask_pii:
+            await page.evaluate(_PII_UNBLUR_JS)
 
     with Image.open(io.BytesIO(png_bytes)) as img_raw:
         img = img_raw.convert("RGBA")
