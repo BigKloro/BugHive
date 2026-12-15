@@ -1,9 +1,20 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { ExportMeta, GoogleSheetsStatus, Run } from "@/types/api";
+import type { ExportMeta, GoogleSheetsStatus, Run, TokenUsage, UsagePhase } from "@/types/api";
 import { api, downloadBlob } from "@/lib/api";
-import { BarNote, errorMessage, Icon, PageFrame, RtmBadge, Segmented, SeverityBadge, VERDICT } from "@/components/ui";
+import {
+  BarNote,
+  errorMessage,
+  fmtTokens,
+  Icon,
+  PageFrame,
+  RtmBadge,
+  Segmented,
+  SeverityBadge,
+  usageTokens,
+  VERDICT,
+} from "@/components/ui";
 import { prefs } from "@/components/ui";
 
 interface Props {
@@ -15,6 +26,112 @@ interface Props {
   onGenerate: () => void;
   /** Jump to the Execute evidence for a test case id. */
   evidenceHref: (testId: string) => string | null;
+}
+
+const PHASE_LABEL: Record<UsagePhase, string> = {
+  generate: "Test generation",
+  flow_analysis: "Flow analysis",
+  execute: "Execution",
+  signoff: "Sign-off summary",
+};
+
+function fmtCost(usd: number): string {
+  return usd > 0 ? "$" + usd.toFixed(2) : "—";
+}
+
+/** Per-run LLM spend: one row per phase plus the five costliest tests (aggregates only, any scope size). */
+function ModelUsage({ run }: { run: Run }) {
+  const phases = (Object.keys(PHASE_LABEL) as UsagePhase[])
+    .map((p) => [p, run.token_usage?.[p]] as const)
+    .filter((row): row is readonly [UsagePhase, TokenUsage] => (row[1]?.calls ?? 0) > 0);
+  if (phases.length === 0) return null;
+  const total = phases.reduce(
+    (acc, [, u]) => ({
+      calls: acc.calls + u.calls,
+      tokens: acc.tokens + usageTokens(u),
+      output: acc.output + u.output_tokens,
+      cost: acc.cost + u.cost_usd,
+    }),
+    { calls: 0, tokens: 0, output: 0, cost: 0 },
+  );
+  const titles = new Map(run.test_cases.map((t) => [t.id, t.title]));
+  const costliest = run.executions
+    .filter((e) => usageTokens(e.token_usage) > 0)
+    .sort((a, b) => usageTokens(b.token_usage) - usageTokens(a.token_usage))
+    .slice(0, 5);
+  return (
+    <section aria-labelledby="usage-h">
+      <h2 className="h2" id="usage-h">
+        Model usage
+      </h2>
+      <p className="hint">
+        Tokens include cache reads. Cost is the API-equivalent figure the CLI reports; on a subscription it counts
+        against plan limits instead. Reruns add to the totals.
+      </p>
+      <div className="relative overflow-x-auto">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>Phase</th>
+              <th>Calls</th>
+              <th>Tokens</th>
+              <th>Output</th>
+              <th>Cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {phases.map(([p, u]) => (
+              <tr key={p}>
+                <td>{PHASE_LABEL[p]}</td>
+                <td className="mono">{u.calls}</td>
+                <td className="mono">{fmtTokens(usageTokens(u))}</td>
+                <td className="mono">{fmtTokens(u.output_tokens)}</td>
+                <td className="mono">{fmtCost(u.cost_usd)}</td>
+              </tr>
+            ))}
+            <tr>
+              <th scope="row">Total</th>
+              <td className="mono">{total.calls}</td>
+              <td className="mono">{fmtTokens(total.tokens)}</td>
+              <td className="mono">{fmtTokens(total.output)}</td>
+              <td className="mono">{fmtCost(total.cost)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      {costliest.length > 0 && (
+        <>
+          <h3 className="mt-4 font-medium">Costliest tests</h3>
+          <div className="relative overflow-x-auto">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th>Test</th>
+                  <th>Calls</th>
+                  <th>Tokens</th>
+                  <th>Steps</th>
+                </tr>
+              </thead>
+              <tbody>
+                {costliest.map((e) => (
+                  <tr key={e.test_case_id}>
+                    <td>
+                      <span className="mono">{e.test_id}</span>
+                      <br />
+                      {titles.get(e.test_case_id) ?? ""}
+                    </td>
+                    <td className="mono">{e.token_usage?.calls ?? 0}</td>
+                    <td className="mono">{fmtTokens(usageTokens(e.token_usage))}</td>
+                    <td className="mono">{e.steps_taken}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  );
 }
 
 export default function Signoff({ run, googleSheets, busy, error, onDismissError, onGenerate, evidenceHref }: Props) {
@@ -291,6 +408,8 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
           </p>
         </>
       )}
+
+      <ModelUsage run={run} />
 
       {(r || run.executions.length > 0) && (
         <section aria-labelledby="deliv-h">

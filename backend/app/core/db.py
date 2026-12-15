@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS sit_runs (
     swarm_events_json TEXT NOT NULL DEFAULT '[]',
     signoff_json TEXT,
     flow_analysis_json TEXT,
+    token_usage_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -85,6 +86,7 @@ CREATE TABLE IF NOT EXISTS test_executions (
     api_logs_json TEXT NOT NULL DEFAULT '[]',
     api_check_results_json TEXT NOT NULL DEFAULT '[]',
     captured_vars_json TEXT NOT NULL DEFAULT '{}',
+    token_usage_json TEXT NOT NULL DEFAULT '{}',
     started_at TEXT NOT NULL,
     completed_at TEXT,
     FOREIGN KEY(run_id) REFERENCES sit_runs(id) ON DELETE CASCADE
@@ -121,6 +123,10 @@ class SitDatabase:
             if "flow_analysis_json" not in cols:
                 await db.execute(
                     "ALTER TABLE sit_runs ADD COLUMN flow_analysis_json TEXT;"
+                )
+            if "token_usage_json" not in cols:
+                await db.execute(
+                    "ALTER TABLE sit_runs ADD COLUMN token_usage_json TEXT NOT NULL DEFAULT '{}';"
                 )
             tc_cur = await db.execute("PRAGMA table_info(test_cases);")
             tc_cols = {row[1] for row in await tc_cur.fetchall()}
@@ -173,6 +179,11 @@ class SitDatabase:
                 await db.execute(
                     "ALTER TABLE test_executions "
                     "ADD COLUMN captured_vars_json TEXT NOT NULL DEFAULT '{}';"
+                )
+            if "token_usage_json" not in ex_cols:
+                await db.execute(
+                    "ALTER TABLE test_executions "
+                    "ADD COLUMN token_usage_json TEXT NOT NULL DEFAULT '{}';"
                 )
             await db.commit()
 
@@ -268,6 +279,7 @@ class SitDatabase:
             "swarm_events": ("swarm_events_json", json.dumps),
             "signoff": ("signoff_json", lambda v: json.dumps(v) if v is not None else None),
             "flow_analysis": ("flow_analysis_json", lambda v: json.dumps(v) if v is not None else None),
+            "token_usage": ("token_usage_json", lambda v: json.dumps(v or {})),
             "updated_at": ("updated_at", lambda v: v),
         }
         assignments: list[str] = []
@@ -411,8 +423,8 @@ class SitDatabase:
                     evidence_summary, console_errors_json, trajectory_json,
                     final_screenshot_path, deviation_notes_json, network_summary_json,
                     blocker_action_needed, db_check_results_json, api_logs_json,
-                    api_check_results_json, captured_vars_json, started_at, completed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    api_check_results_json, captured_vars_json, token_usage_json, started_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     exec_id,
@@ -436,6 +448,7 @@ class SitDatabase:
                     json.dumps(execution.get("api_logs") or []),
                     json.dumps(execution.get("api_check_results") or []),
                     json.dumps(execution.get("captured_vars") or {}),
+                    json.dumps(execution.get("token_usage") or {}),
                     execution.get("started_at") or _now_iso(),
                     execution.get("completed_at") or _now_iso(),
                 ),
@@ -485,6 +498,7 @@ class SitDatabase:
                 "flow_analysis": (
                     json.loads(row["flow_analysis_json"]) if row["flow_analysis_json"] else None
                 ),
+                "token_usage": json.loads(row["token_usage_json"] or "{}"),
                 "test_cases": [
                     {
                         "id": t["id"],
@@ -536,6 +550,7 @@ class SitDatabase:
                             else []
                         ),
                         "captured_vars": json.loads(e["captured_vars_json"] or "{}"),
+                        "token_usage": json.loads(e["token_usage_json"] or "{}"),
                         "started_at": e["started_at"],
                         "completed_at": e["completed_at"],
                     }

@@ -30,6 +30,7 @@ from app.core.config import (
     Settings,
     get_settings,
 )
+from app.core.usage import record_cli_output
 
 CLI_TIMEOUT_S = 240
 _SYSTEM_PROMPT = "Follow the instructions in the user message exactly. Reply only with what is asked."
@@ -133,6 +134,7 @@ def _parse_claude_output(stdout: bytes, structured: bool, model: str = "") -> An
     raw_text = stdout.decode("utf-8", errors="replace").strip()
     out = json.loads(raw_text)
     _log_usage(out, model)
+    record_cli_output(out)
     if out.get("is_error"):
         raise RuntimeError(f"claude -p failed: {str(out.get('result'))[:300]}")
     if structured:
@@ -147,6 +149,7 @@ def _parse_agy_output(stdout: bytes, structured: bool) -> Any:
     if not raw_text:
         raise RuntimeError("agy -p returned empty stdout.")
     out = json.loads(raw_text)
+    record_cli_output({"usage": out.get("usage") or {}})  # agy: calls counted; tokens if it reports them
     status = str(out.get("status", "")).upper()
     if status and status != "SUCCESS":
         raise RuntimeError(f"agy -p failed ({status}): {str(out.get('response') or out)[:300]}")

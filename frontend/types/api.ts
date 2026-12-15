@@ -225,6 +225,18 @@ export interface StepRecord {
   warning: string | null;
 }
 
+/** LLM spend aggregated from CLI usage blocks (cost is the API-equivalent figure the CLI reports). */
+export interface TokenUsage {
+  calls: number;
+  input_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+}
+
+export type UsagePhase = "generate" | "execute" | "signoff" | "flow_analysis";
+
 export interface Execution {
   id: string;
   test_case_id: string;
@@ -245,6 +257,8 @@ export interface Execution {
   db_check_results?: DbCheckResult[];
   api_logs?: ApiLogEntry[];
   api_check_results?: ApiCheckResult[];
+  captured_vars?: Record<string, string>;
+  token_usage?: Partial<TokenUsage>;
   started_at: string;
   completed_at: string | null;
 }
@@ -499,6 +513,7 @@ export interface Run {
   swarm_events: StreamEvent[];
   signoff: SignOffReport | null;
   flow_analysis?: FlowAnalysisResult | null;
+  token_usage?: Partial<Record<UsagePhase, TokenUsage>>;
   test_cases: TestCase[];
   executions: Execution[];
   created_at: string;
@@ -673,6 +688,7 @@ export interface BrowserCompletedData {
   api_logs?: ApiLogEntry[];
   api_check_results?: ApiCheckResult[];
   captured_vars?: Record<string, string>;
+  token_usage?: Partial<TokenUsage>;
 }
 
 export interface SiteMemoryNote {

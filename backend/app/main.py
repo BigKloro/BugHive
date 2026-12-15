@@ -49,6 +49,7 @@ from app.core.config import (
 )
 from app.core.db import SitDatabase
 from app.core.jira import JiraError, fetch_issue
+from app.core.usage import TokenUsage, add_phase_usage, metering
 from app.db_verify import (
     DbCheckSpec,
     DbConnectionTestResult,
@@ -392,6 +393,13 @@ def effective_concurrency(provider: str, requested: int) -> int:
 def _require_idle(run: dict[str, Any]) -> None:
     if run["status"] in _BUSY_STATUSES:
         raise HTTPException(status_code=409, detail=f"Run is busy ({run['status']}).")
+
+
+async def _save_phase_usage(db: SitDatabase, run: dict[str, Any], phase: str, meter: TokenUsage) -> None:
+    """Add a phase's LLM spend to the run (the run is idle-locked, so the loaded totals are current)."""
+    if meter.calls:
+        totals = add_phase_usage(run.get("token_usage"), phase, meter)
+        await db.update_run_fields(run["id"], token_usage=totals)
 
 
 def _persistable(event: dict[str, Any]) -> bool:
@@ -1118,15 +1126,19 @@ async def regenerate_test_case(
     if target_case is None:
         raise HTTPException(status_code=404, detail="Test case not found.")
 
+    meter = TokenUsage()
     try:
-        updated_case = await regenerate_single_test_case(
-            run=run,
-            target_case=target_case,
-            instruction=body.instruction,
-            llm_factory=llm_factory,
-        )
+        with metering(meter):
+            updated_case = await regenerate_single_test_case(
+                run=run,
+                target_case=target_case,
+                instruction=body.instruction,
+                llm_factory=llm_factory,
+            )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        await _save_phase_usage(db, run, "generate", meter)
 
     await db.update_single_test_case(run_id, case_id, updated_case)
     await db.clear_executions(run_id, [case_id])
@@ -1317,6 +1329,7 @@ async def generate_test_cases(
     async def _stream() -> AsyncIterator[str]:
         events: list[dict[str, Any]] = []
         completed = False
+        meter = TokenUsage()
         generation = stream_test_generation(
             run_id=run_id,
             title=run["title"],
@@ -1331,25 +1344,27 @@ async def generate_test_cases(
             llm_factory=llm_factory,
         )
         try:
-            async with aclosing(generation) as stream:
-                async for ev in stream:
-                    if _persistable(ev):
-                        events.append(ev)
-                    if ev["event"] == "swarm.completed":
-                        data = ev["data"]
-                        await db.clear_executions(run_id)
-                        await db.replace_test_cases(run_id, data["test_cases"])
-                        await db.update_run_fields(
-                            run_id,
-                            requirements=data["requirements"],
-                            spec_notes=data.get("spec_notes", []),
-                            swarm_events=events,
-                            signoff=None,
-                            flow_analysis=None,
-                            status="planned",
-                        )
-                        completed = True
-                    yield _sse(ev["event"], ev["data"])
+            with metering(meter):
+                async with aclosing(generation) as stream:
+                    async for ev in stream:
+                        if _persistable(ev):
+                            events.append(ev)
+                        if ev["event"] == "swarm.completed":
+                            data = ev["data"]
+                            await db.clear_executions(run_id)
+                            await db.replace_test_cases(run_id, data["test_cases"])
+                            await db.update_run_fields(
+                                run_id,
+                                requirements=data["requirements"],
+                                spec_notes=data.get("spec_notes", []),
+                                swarm_events=events,
+                                signoff=None,
+                                flow_analysis=None,
+                                status="planned",
+                                token_usage=add_phase_usage(run.get("token_usage"), "generate", meter),
+                            )
+                            completed = True
+                        yield _sse(ev["event"], ev["data"])
             if not completed:
                 yield _sse("error", {"detail": "Test generation ended without producing a suite."})
         except Exception as exc:  # noqa: BLE001
@@ -1357,7 +1372,12 @@ async def generate_test_cases(
         finally:
             if not completed:  # also runs on client disconnect, so the run never stays busy
                 with anyio.CancelScope(shield=True):
-                    await db.update_run_fields(run_id, status=previous_status, swarm_events=events)
+                    await db.update_run_fields(
+                        run_id,
+                        status=previous_status,
+                        swarm_events=events,
+                        token_usage=add_phase_usage(run.get("token_usage"), "generate", meter),
+                    )
 
     return _sse_response(_stream())
 
@@ -1385,8 +1405,10 @@ async def run_flow_analysis(
     if run_id in _FLOW_ANALYSIS_RUNS:  # no await between check and add: atomic on the event loop
         raise HTTPException(status_code=409, detail="AI flow analysis is already running for this run.")
     _FLOW_ANALYSIS_RUNS.add(run_id)
+    meter = TokenUsage()
     try:
-        result = await analyze_test_flows(run, llm_factory=llm_factory)
+        with metering(meter):
+            result = await analyze_test_flows(run, llm_factory=llm_factory)
         await db.update_run_fields(run_id, flow_analysis=result.model_dump(mode="json"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1396,6 +1418,7 @@ async def run_flow_analysis(
         ) from exc
     finally:
         _FLOW_ANALYSIS_RUNS.discard(run_id)
+        await _save_phase_usage(db, run, "flow_analysis", meter)
     return result
 
 
@@ -1511,6 +1534,14 @@ async def execute_test_cases(
         finished = False
         halted_by_failure = False
         shared_ctx: dict[str, str] = dict(seed_ctx)  # sequential flow context (sanitized captured_vars)
+        exec_meter, signoff_meter = TokenUsage(), TokenUsage()
+
+        def _usage_totals() -> dict[str, Any]:
+            totals = add_phase_usage(run.get("token_usage"), "execute", exec_meter)
+            return add_phase_usage(totals, "signoff", signoff_meter)
+
+        meter_cm = metering(exec_meter)
+        meter_cm.__enter__()  # closed before sign-off so its call is billed to "signoff" only
         try:
             for seg_is_ui, seg_items in segments:
                 if halted_by_failure:
@@ -1800,6 +1831,7 @@ async def execute_test_cases(
                                         halted_by_failure = True
                             yield _sse(ev["event"], data)
 
+            meter_cm.__exit__(None, None, None)
             report: dict[str, Any] | None = None
             if executed > 0:
                 fresh_run = await db.get_run(run_id)
@@ -1818,7 +1850,8 @@ async def execute_test_cases(
                 events.append(working_ev)
                 yield _sse(working_ev["event"], working_ev["data"])
 
-                report = await generate_signoff_report(fresh_run, llm_factory=llm_factory)
+                with metering(signoff_meter):
+                    report = await generate_signoff_report(fresh_run, llm_factory=llm_factory)
                 done_ev = {
                     "event": "swarm.agent_status",
                     "data": {
@@ -1834,7 +1867,11 @@ async def execute_test_cases(
                 yield _sse(done_ev["event"], done_ev["data"])
 
             await db.update_run_fields(
-                run_id, status="completed", swarm_events=events, signoff=report
+                run_id,
+                status="completed",
+                swarm_events=events,
+                signoff=report,
+                token_usage=_usage_totals(),
             )
             finished = True
             if report is not None:
@@ -1851,11 +1888,16 @@ async def execute_test_cases(
                 detail = detail.replace(password, "[REDACTED]")
             yield _sse("error", {"detail": detail})
         finally:
+            meter_cm.__exit__(None, None, None)  # no-op if already closed
             if not finished:  # also runs on client disconnect, so the run never stays busy
                 status = "completed" if executed else previous_status
                 with anyio.CancelScope(shield=True):
                     await db.update_run_fields(
-                        run_id, status=status, swarm_events=events, signoff=None
+                        run_id,
+                        status=status,
+                        swarm_events=events,
+                        signoff=None,
+                        token_usage=_usage_totals(),
                     )
 
     return _sse_response(_stream())
@@ -1868,7 +1910,12 @@ async def execute_test_cases(
 async def signoff_run(run_id: str, db: DbDep, llm_factory: LlmFactoryDep) -> dict[str, Any]:
     run = await _require_run(db, run_id)
     _require_idle(run)
-    report = await generate_signoff_report(run, llm_factory=llm_factory)
+    meter = TokenUsage()
+    try:
+        with metering(meter):
+            report = await generate_signoff_report(run, llm_factory=llm_factory)
+    finally:
+        await _save_phase_usage(db, run, "signoff", meter)
     await db.update_run_fields(run_id, signoff=report, status="signed_off")
     return report
 

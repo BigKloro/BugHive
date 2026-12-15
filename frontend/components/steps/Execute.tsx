@@ -23,6 +23,8 @@ import {
   BarNote,
   errorMessage,
   fmtElapsed,
+  fmtTokens,
+  usageTokens,
   Icon,
   OutcomeBadge,
   PageFrame,
@@ -504,6 +506,8 @@ function outcomeExtra(res: BrowserCompletedData): string {
   const parts = [`${res.steps_taken} steps`];
   if (apiCount > 0) parts.push(`${apiPassed}/${apiCount} API`);
   if (dbCount > 0) parts.push(`${dbPassed}/${dbCount} DB`);
+  const tokens = usageTokens(res.token_usage);
+  if (tokens > 0) parts.push(`${fmtTokens(tokens)} tok`);
   return ` · ${parts.join(" · ")}`;
 }
 
@@ -1830,6 +1834,15 @@ export default function Execute({
     );
   });
   const doneLive = planIds.filter((id) => view.results[id]).length;
+  const liveTokens = planIds.reduce((sum, id) => sum + usageTokens(view.results[id]?.token_usage), 0);
+  // ponytail: estimate = this run's average browser case; no cross-run history until a run has metered cases
+  const meteredRuns = run.executions.filter((e) => (e.token_usage?.calls ?? 0) > 0);
+  const avgCaseTokens = meteredRuns.length
+    ? meteredRuns.reduce((sum, e) => sum + usageTokens(e.token_usage), 0) / meteredRuns.length
+    : 0;
+  const selectedUiCount = selectedCaseIds.filter(
+    (id) => (approvedById.get(id)?.execution_mode ?? "ui") === "ui",
+  ).length;
 
   const current = results.find((r) => r.test_case_id === sel) ?? notPassed[0] ?? results[0];
 
@@ -1837,6 +1850,7 @@ export default function Execute({
     ? "Read-only database checks only"
     : [
         `Up to ${selectedCaseIds.length * maxSteps} model calls`,
+        avgCaseTokens > 0 && selectedUiCount > 0 ? `≈${fmtTokens(avgCaseTokens * selectedUiCount)} tokens` : null,
         effectiveOrder === "sequential" ? "Sequential" : `×${concurrency} parallel`,
         readonlyMode ? "Read-only" : null,
       ]
@@ -1956,6 +1970,7 @@ export default function Execute({
             <span>
               {doneLive} of {planIds.length} done
             </span>
+            {liveTokens > 0 && <span>{fmtTokens(liveTokens)} tokens</span>}
             <span>
               {effectiveOrder === "sequential" ? "Sequential (×1)" : `${concurrency} runner${concurrency === "1" ? "" : "s"}`}
             </span>
