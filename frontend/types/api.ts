@@ -68,6 +68,47 @@ export interface DbCheckResult {
   duration_ms: number;
 }
 
+export type ApiMethodFilter = "ANY" | "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+export type ApiJsonOperator = "equals" | "contains" | "exists" | "not_null";
+
+export interface ApiLogEntry {
+  step_number: number;
+  method: string;
+  path: string;
+  status: number;
+  ok: boolean;
+  duration_ms: number;
+  resource_type: string;
+  content_type: string;
+  request_excerpt: string | null;
+  response_excerpt: string | null;
+  timestamp: string;
+}
+
+export interface ApiCheckSpec {
+  id?: string;
+  label: string;
+  method: ApiMethodFilter;
+  path_pattern: string;
+  expected_status?: number | null;
+  json_path?: string | null;
+  operator: ApiJsonOperator;
+  expected_value?: string | null;
+}
+
+export interface ApiCheckResult {
+  check_id: string;
+  label: string;
+  passed: boolean;
+  matched_method: string | null;
+  matched_path: string | null;
+  matched_status: number | null;
+  matched_step: number | null;
+  expected_summary: string;
+  actual_summary: string;
+  error: string | null;
+}
+
 export interface DbProfilePublic {
   name: string;
   engine: DbEngine;
@@ -142,6 +183,7 @@ export interface TestCase {
   review_note: string;
   execution_mode?: ExecutionMode;
   db_checks?: DbCheckSpec[];
+  api_checks?: ApiCheckSpec[];
 }
 
 /** Test case as sent to PUT /test-cases (omit id/test_id for new manual rows). */
@@ -195,6 +237,8 @@ export interface Execution {
   network_summary?: string[];
   blocker_action_needed?: string | null;
   db_check_results?: DbCheckResult[];
+  api_logs?: ApiLogEntry[];
+  api_check_results?: ApiCheckResult[];
   started_at: string;
   completed_at: string | null;
 }
@@ -229,6 +273,8 @@ export interface Defect {
   console_errors: string[];
   screenshot_path: string | null;
   db_check_results?: DbCheckResult[];
+  api_check_results?: ApiCheckResult[];
+  api_errors?: ApiLogEntry[];
 }
 
 export interface CoverageGap {
@@ -317,7 +363,8 @@ export type ImportField =
   | "review_note"
   | "execution_mode"
   | "db_query"
-  | "db_expected";
+  | "db_expected"
+  | "api_check";
 
 export interface ImportPreviewCase {
   row_number: number;
@@ -334,6 +381,7 @@ export interface ImportPreviewCase {
   review_note: string;
   execution_mode?: ExecutionMode;
   db_checks?: DbCheckSpec[];
+  api_checks?: ApiCheckSpec[];
   valid: boolean;
   issues: string[];
 }
@@ -552,6 +600,8 @@ export interface BrowserCompletedData {
   network_summary?: string[];
   blocker_action_needed?: string | null;
   db_check_results?: DbCheckResult[];
+  api_logs?: ApiLogEntry[];
+  api_check_results?: ApiCheckResult[];
 }
 
 export interface SiteMemoryNote {

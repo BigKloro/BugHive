@@ -207,3 +207,5 @@ class BrowserRunResult(BaseModel):
     blocker_action_needed: str | None = None
     learned_site_notes: list[str] = Field(default_factory=list)
     db_check_results: list[dict[str, Any]] = Field(default_factory=list)
+    api_logs: list[dict[str, Any]] = Field(default_factory=list)
+    api_check_results: list[dict[str, Any]] = Field(default_factory=list)

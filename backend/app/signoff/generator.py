@@ -78,6 +78,12 @@ def _repro_steps(tc: dict[str, Any], ex: dict[str, Any], target_url: str) -> lis
     expected_text = str(tc.get("expected_observable_assertion") or "").strip()
     if expected_text or not is_db_only:
         steps.append(f"Expected: {tc.get('expected_observable_assertion', '')}")
+    for chk in ex.get("api_check_results") or []:
+        if not chk.get("passed"):
+            label = str(chk.get("label") or chk.get("check_id") or "API assertion").strip()
+            exp = str(chk.get("expected_summary") or "").strip()
+            if exp:
+                steps.append(f"API assertion ({label}) expected: {exp}")
     for chk in ex.get("db_check_results") or []:
         if not chk.get("passed"):
             label = str(chk.get("label") or chk.get("check_id") or "DB check").strip()
@@ -86,6 +92,17 @@ def _repro_steps(tc: dict[str, Any], ex: dict[str, Any], target_url: str) -> lis
                 steps.append(f"DB check ({label}) expected: {exp}")
     steps.append(f"Actual: {ex.get('evidence_summary', '')}")
     return steps
+
+
+def _is_api_error_log(log: Any) -> bool:
+    if not isinstance(log, dict):
+        return False
+    if not log.get("ok", True):
+        return True
+    try:
+        return int(log.get("status", 200)) >= 400
+    except (TypeError, ValueError):
+        return False
 
 
 def _screenshot(ex: dict[str, Any]) -> str | None:
@@ -117,6 +134,9 @@ def compute_signoff_facts(run: dict[str, Any]) -> dict[str, Any]:
                 if dev_str:
                     deviations.append({"test_id": tc["test_id"], "note": dev_str})
         if ex and status == "FAILED":
+            api_errors = [
+                log for log in (ex.get("api_logs") or []) if _is_api_error_log(log)
+            ][:5]
             defects.append(
                 {
                     "test_id": tc["test_id"],
@@ -128,6 +148,8 @@ def compute_signoff_facts(run: dict[str, Any]) -> dict[str, Any]:
                     "console_errors": list(ex.get("console_errors", [])),
                     "deviation_notes": list(ex.get("deviation_notes") or []),
                     "db_check_results": list(ex.get("db_check_results") or []),
+                    "api_check_results": list(ex.get("api_check_results") or []),
+                    "api_errors": api_errors,
                     "screenshot_path": _screenshot(ex),
                 }
             )
@@ -336,6 +358,38 @@ def render_markdown(run: dict[str, Any], report: dict[str, Any]) -> str:
         if d["console_errors"]:
             lines.append("- **Console errors:**")
             lines += [f"  - `{_cell(e)}`" for e in d["console_errors"]]
+        api_checks = d.get("api_check_results") or []
+        if api_checks:
+            lines.append("- **API assertions:**")
+            for chk in api_checks:
+                status_tag = "PASS" if chk.get("passed") else "FAIL"
+                label = _cell(chk.get("label") or chk.get("check_id") or "API assertion")
+                exp = _cell(chk.get("expected_summary") or "-")
+                act = _cell(chk.get("actual_summary") or "-")
+                err = str(chk.get("error") or "").strip()
+                if err:
+                    lines.append(
+                        f"  - `[{status_tag}]` **{label}** — Expected: {exp}; "
+                        f"Actual: {act} ({_cell(err)})"
+                    )
+                else:
+                    lines.append(
+                        f"  - `[{status_tag}]` **{label}** — Expected: {exp}; Actual: {act}"
+                    )
+        api_errors = d.get("api_errors") or []
+        if api_errors:
+            lines.append("- **Failing API calls (4xx/5xx):**")
+            for log in api_errors:
+                step_num = log.get("step_number")
+                step_prefix = f"Step {step_num} — " if step_num else ""
+                method = _cell(str(log.get("method") or "GET").upper())
+                path = _cell(log.get("path") or "/")
+                status_code = _cell(log.get("status", ""))
+                raw_excerpt = " ".join(str(log.get("response_excerpt") or "").split())
+                if len(raw_excerpt) > 240:
+                    raw_excerpt = f"{raw_excerpt[:237]}..."
+                excerpt_part = f" — `{_cell(raw_excerpt)}`" if raw_excerpt else ""
+                lines.append(f"  - {step_prefix}`{method} {path}` -> `{status_code}`{excerpt_part}")
         db_checks = d.get("db_check_results") or []
         if db_checks:
             lines.append("- **Database checks:**")

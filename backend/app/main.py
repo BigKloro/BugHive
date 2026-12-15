@@ -26,6 +26,7 @@ from app.agents.graph import stream_test_generation
 from app.agents.nodes import regenerate_single_test_case
 from app.agents.schemas import Severity, SpecNote
 from app.browser.agent import PlaywrightBrowserAgent, stream_parallel_suite
+from app.browser.api_logs import ApiCheckSpec, evaluate_api_checks
 from app.browser.guardrails import origin_for_url
 from app.browser.playbook import SitePlaybook
 from app.browser.schemas import BrowserRunRequest, BrowserRunResult
@@ -228,6 +229,7 @@ class TestCaseIn(BaseModel):
     review_note: str = ""
     execution_mode: ExecutionMode = "ui"
     db_checks: list[DbCheckSpec] = Field(default_factory=list)
+    api_checks: list[ApiCheckSpec] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _validate_mode_and_db_checks(self) -> TestCaseIn:
@@ -253,6 +255,21 @@ class TestCaseIn(BaseModel):
                 chk.query = validate_readonly_sql(chk.query)
             except DbGuardrailError as exc:
                 raise ValueError(f"Unsafe SQL in DB check '{chk.label}': {exc}") from exc
+        for api_chk in self.api_checks:
+            if not api_chk.id.strip():
+                api_chk.id = f"apic_{uuid.uuid4().hex[:8]}"
+            if api_chk.json_path is not None:
+                cleaned_jp = api_chk.json_path.strip()
+                api_chk.json_path = cleaned_jp or None
+            if (
+                api_chk.json_path
+                and api_chk.operator in {"equals", "contains"}
+                and (api_chk.expected_value is None or not api_chk.expected_value.strip())
+            ):
+                raise ValueError(
+                    f"API check '{api_chk.label}' requires expected_value when json_path is set "
+                    f"with operator '{api_chk.operator}'."
+                )
         return self
 
 
@@ -1331,6 +1348,8 @@ async def execute_test_cases(
                     network_summary=[],
                     blocker_action_needed=post["blocker_action_needed"],
                     db_check_results=post["db_check_results"],
+                    api_logs=[],
+                    api_check_results=[],
                 )
                 result_data = db_result.model_dump(mode="json")
                 await db.save_execution(run_id, {**result_data, "started_at": started_iso})
@@ -1385,11 +1404,58 @@ async def execute_test_cases(
                             started_at[data["test_case_id"]] = _now_iso()
                         elif ev["event"] == "browser.completed":
                             tc = tc_by_id.get(str(data.get("test_case_id") or ""))
+                            api_logs = list(data.get("api_logs") or [])
+                            data = {
+                                **data,
+                                "api_logs": api_logs,
+                                "api_check_results": list(data.get("api_check_results") or []),
+                            }
+                            original_ui_outcome = data.get("outcome")
+
+                            # Step A: Evaluate deterministic API assertions against captured logs.
+                            raw_api_checks = (
+                                list(tc.get("api_checks") or []) if tc is not None else []
+                            )
+                            api_failed = False
+                            if raw_api_checks:
+                                api_results = evaluate_api_checks(raw_api_checks, api_logs)
+                                data["api_check_results"] = [
+                                    r.model_dump(mode="json") for r in api_results
+                                ]
+                                if original_ui_outcome == "test_passed":
+                                    failed_api = [r for r in api_results if not r.passed]
+                                    if failed_api:
+                                        api_failed = True
+                                        fail_notes = [
+                                            (
+                                                f"API check failed: {r.label} — "
+                                                f"expected {r.expected_summary}, "
+                                                f"actual {r.actual_summary}"
+                                                + (
+                                                    f" ({r.error})"
+                                                    if r.error and r.error not in r.actual_summary
+                                                    else ""
+                                                )
+                                            )
+                                            for r in failed_api
+                                        ]
+                                        data["outcome"] = "bug_detected"
+                                        data["evidence_summary"] = _append_evidence(
+                                            str(data.get("evidence_summary") or ""),
+                                            "; ".join(fail_notes),
+                                        )
+                                    else:
+                                        data["evidence_summary"] = _append_evidence(
+                                            str(data.get("evidence_summary") or ""),
+                                            f"API checks passed ({len(api_results)}/{len(api_results)}).",
+                                        )
+
+                            # Step B: Evaluate read-only DB checks whenever original UI passed.
                             needs_db = tc is not None and (
                                 (tc.get("execution_mode") or "ui") == "ui_db"
                                 or bool(tc.get("db_checks"))
                             )
-                            if needs_db and data.get("outcome") == "test_passed":
+                            if needs_db and original_ui_outcome == "test_passed":
                                 assert tc is not None
                                 db_work_ev = {
                                     "event": "swarm.agent_status",
@@ -1415,11 +1481,20 @@ async def execute_test_cases(
                                     dsn_error=dsn_error,
                                     cfg=cfg,
                                 )
+                                if api_failed:
+                                    combined_outcome = "bug_detected"
+                                    combined_failure_reason = None
+                                    combined_blocker = None
+                                else:
+                                    combined_outcome = post["outcome"]
+                                    combined_failure_reason = post["failure_reason"]
+                                    combined_blocker = post["blocker_action_needed"]
+
                                 data = {
                                     **data,
-                                    "outcome": post["outcome"],
-                                    "failure_reason": post["failure_reason"],
-                                    "blocker_action_needed": post["blocker_action_needed"],
+                                    "outcome": combined_outcome,
+                                    "failure_reason": combined_failure_reason,
+                                    "blocker_action_needed": combined_blocker,
                                     "evidence_summary": post["evidence_summary"],
                                     "db_check_results": post["db_check_results"],
                                 }

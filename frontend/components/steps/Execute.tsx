@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import type {
+  ApiCheckResult,
+  ApiLogEntry,
   BrowserCompletedData,
   DbCheckResult,
   DbConnectionTestResult,
@@ -34,6 +36,171 @@ function formatDbCell(v: unknown): string {
   if (v === null || v === undefined) return "NULL";
   if (typeof v === "object") return JSON.stringify(v);
   return String(v);
+}
+
+function formatJsonExcerpt(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    return JSON.stringify(JSON.parse(trimmed), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
+function apiStatusTone(status: number): "ok" | "warn" | "bad" {
+  if (status >= 200 && status < 400) return "ok";
+  if (status >= 400 && status < 500) return "warn";
+  return "bad";
+}
+
+function isApiErrorStatus(status: number): boolean {
+  return status >= 400 || status < 200;
+}
+
+function ApiAssertionsEvidence({ checks }: { checks: ApiCheckResult[] }) {
+  return (
+    <div className="mt-4">
+      <h2 className="h2 mt-4">API assertions</h2>
+      <div className="api-evi-list">
+        {checks.map((chk, idx) => {
+          const callPart = [chk.matched_method, chk.matched_path].filter(Boolean).join(" ");
+          const statusPart =
+            chk.matched_status !== null && chk.matched_status !== undefined ? String(chk.matched_status) : "";
+          const callWithStatus =
+            callPart && statusPart
+              ? `${callPart} -> ${statusPart}`
+              : callPart || (statusPart ? `HTTP ${statusPart}` : "");
+          const stepPart =
+            chk.matched_step !== null && chk.matched_step !== undefined && chk.matched_step > 0
+              ? `Step ${chk.matched_step}`
+              : "";
+          const meta = [callWithStatus, stepPart].filter(Boolean).join(" · ");
+          return (
+            <div key={chk.check_id || idx} className="api-evi-card">
+              <div className="api-evi-head">
+                <Pill tone={chk.passed ? "ok" : "bad"} icon={chk.passed ? "check" : "stop"}>
+                  {chk.passed ? "PASS" : "FAIL"}
+                </Pill>
+                <span className="min-w-0 font-medium text-ink [overflow-wrap:anywhere]">{chk.label}</span>
+                {meta && <span className="mono api-evi-meta">{meta}</span>}
+              </div>
+              {(!chk.error || chk.expected_summary || chk.actual_summary) && (
+                <div className="api-evi-summary">
+                  <div>
+                    <span className="text-mute">Expected: </span>
+                    <span>{chk.expected_summary || "—"}</span>
+                  </div>
+                  <div>
+                    <span className="text-mute">Actual: </span>
+                    <span>{chk.actual_summary || "—"}</span>
+                  </div>
+                </div>
+              )}
+              {chk.error && (
+                <div className="banner bad m-0">
+                  <Icon name="stop" />
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{chk.error}</span>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function ApiLogInspector({ logs }: { logs: ApiLogEntry[] }) {
+  const [filter, setFilter] = useState<"all" | "errors" | "mutations">("all");
+  const errorCount = logs.filter((l) => isApiErrorStatus(l.status)).length;
+  const mutationCount = logs.filter((l) => l.method.toUpperCase() !== "GET").length;
+  const filtered = logs
+    .map((log, originalIdx) => ({ log, originalIdx }))
+    .filter(({ log }) => {
+      if (filter === "errors") return isApiErrorStatus(log.status);
+      if (filter === "mutations") return log.method.toUpperCase() !== "GET";
+      return true;
+    });
+
+  return (
+    <div className="mt-4">
+      <div className="api-log-head">
+        <h2 className="h2 m-0">API logs</h2>
+        <Segmented
+          label="Filter API logs"
+          options={[
+            ["all", `All (${logs.length})`],
+            ["errors", `4xx / 5xx (${errorCount})`],
+            ["mutations", `Mutations (${mutationCount})`],
+          ] as const}
+          value={filter}
+          onChange={setFilter}
+        />
+      </div>
+      {filtered.length === 0 ? (
+        <div className="api-log-empty">
+          {filter === "errors"
+            ? "No 4xx/5xx responses captured."
+            : filter === "mutations"
+              ? "No non-GET mutation requests captured."
+              : "No API logs captured."}
+        </div>
+      ) : (
+        <div className="api-log-list">
+          {filtered.map(({ log, originalIdx }) => {
+            const reqText = log.request_excerpt ? formatJsonExcerpt(log.request_excerpt) : "";
+            const resText = log.response_excerpt ? formatJsonExcerpt(log.response_excerpt) : "";
+            const hasMeta = Boolean(log.resource_type || log.content_type || log.timestamp);
+            return (
+              <details key={originalIdx} className="api-log-row">
+                <summary className="api-log-summary">
+                  <span className="api-method-pill">{log.method.toUpperCase()}</span>
+                  <Pill tone={apiStatusTone(log.status)}>{log.status > 0 ? log.status : "ERR"}</Pill>
+                  <span className="api-log-path mono min-w-0 [overflow-wrap:anywhere]">{log.path}</span>
+                  <span className="api-log-meta">
+                    {log.step_number > 0 && <span className="tag">Step {log.step_number}</span>}
+                    <span className="mono api-log-dur">{Math.round(log.duration_ms)} ms</span>
+                    <span className="api-log-chevron" aria-hidden="true">
+                      <Icon name="down" size={14} />
+                    </span>
+                  </span>
+                </summary>
+                <div className="api-log-body">
+                  {hasMeta && (
+                    <div className="api-log-meta-row mono">
+                      {log.resource_type && <span>Type: {log.resource_type}</span>}
+                      {log.content_type && <span>Content-Type: {log.content_type}</span>}
+                      {log.timestamp && <span>{log.timestamp}</span>}
+                    </div>
+                  )}
+                  {reqText && (
+                    <div className="api-payload-block">
+                      <div className="api-payload-label">Request payload</div>
+                      <pre className="api-json-pre">
+                        <code>{reqText}</code>
+                      </pre>
+                    </div>
+                  )}
+                  {resText && (
+                    <div className="api-payload-block">
+                      <div className="api-payload-label">Response payload</div>
+                      <pre className="api-json-pre">
+                        <code>{resText}</code>
+                      </pre>
+                    </div>
+                  )}
+                  {!reqText && !resText && (
+                    <p className="hint m-0">No request or response body captured.</p>
+                  )}
+                </div>
+              </details>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function DbVerificationEvidence({ checks, top = false }: { checks: DbCheckResult[]; top?: boolean }) {
@@ -126,11 +293,18 @@ function DbVerificationEvidence({ checks, top = false }: { checks: DbCheckResult
 function Evidence({ result }: { result: BrowserCompletedData }) {
   const steps = result.trajectory;
   const dbChecks = result.db_check_results ?? [];
+  const apiLogs = result.api_logs ?? [];
+  const apiChecks = result.api_check_results ?? [];
   const [picked, setPicked] = useState<number | null>(null);
   const k = picked ?? Math.max(0, steps.length - 1);
   const cur = steps[k];
   const shot = cur?.screenshot_path ?? result.final_screenshot_path;
-  const isDbOnly = steps.length === 0 && !result.final_screenshot_path && (dbChecks.length > 0 || result.worker_name.startsWith("db-verifier"));
+  const isDbOnly =
+    steps.length === 0 &&
+    !result.final_screenshot_path &&
+    apiLogs.length === 0 &&
+    apiChecks.length === 0 &&
+    (dbChecks.length > 0 || result.worker_name.startsWith("db-verifier"));
 
   return (
     <section className="evi" aria-labelledby="evi-h">
@@ -194,7 +368,7 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
           {(result.deviation_notes?.length ?? 0) > 0 && (
             <>
               <h2 className="h2 mt-4">UI deviations &amp; caveats</h2>
-              <ul className="m-0 list-disc pl-5 text-[13px] text-muted">
+              <ul className="m-0 list-disc pl-5 text-[13px] text-mute">
                 {result.deviation_notes!.map((d, i) => (
                   <li key={i} className="py-1">
                     {d}
@@ -203,10 +377,13 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
               </ul>
             </>
           )}
-          {(result.network_summary?.length ?? 0) > 0 && (
+          {apiChecks.length > 0 && <ApiAssertionsEvidence checks={apiChecks} />}
+          {apiLogs.length > 0 ? (
+            <ApiLogInspector logs={apiLogs} />
+          ) : (result.network_summary?.length ?? 0) > 0 ? (
             <>
               <h2 className="h2 mt-4">Network activity</h2>
-              <ul className="mono m-0 list-none p-0 text-[12px] text-muted">
+              <ul className="mono m-0 list-none p-0 text-[12px] text-mute">
                 {result.network_summary!.map((n, i) => (
                   <li key={i} className="break-all border-b border-line py-1">
                     {n}
@@ -214,7 +391,7 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
                 ))}
               </ul>
             </>
-          )}
+          ) : null}
           {dbChecks.length > 0 && <DbVerificationEvidence checks={dbChecks} />}
         </>
       )}
@@ -237,13 +414,15 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
 function outcomeExtra(res: BrowserCompletedData): string {
   const dbCount = res.db_check_results?.length ?? 0;
   const dbPassed = res.db_check_results?.filter((c) => c.passed).length ?? 0;
-  if (res.steps_taken === 0 && (dbCount > 0 || res.worker_name.startsWith("db-verifier"))) {
+  const apiCount = res.api_check_results?.length ?? 0;
+  const apiPassed = res.api_check_results?.filter((c) => c.passed).length ?? 0;
+  if (res.steps_taken === 0 && (dbCount > 0 || res.worker_name.startsWith("db-verifier")) && apiCount === 0) {
     return dbCount > 0 ? ` · ${dbPassed}/${dbCount} DB` : " · DB";
   }
-  if (dbCount > 0) {
-    return ` · ${res.steps_taken} steps · ${dbPassed}/${dbCount} DB`;
-  }
-  return ` · ${res.steps_taken} steps`;
+  const parts = [`${res.steps_taken} steps`];
+  if (apiCount > 0) parts.push(`${apiPassed}/${apiCount} API`);
+  if (dbCount > 0) parts.push(`${dbPassed}/${dbCount} DB`);
+  return ` · ${parts.join(" · ")}`;
 }
 
 export default function Execute({ run, view, dbProfiles, liveSince, planIds, initialTest, error, onDismissError, onExecute, onStop, onContinue }: Props) {
