@@ -368,6 +368,11 @@ export type ImportField =
   | "db_expected"
   | "api_check";
 
+export interface FixtureInfo {
+  name: string;
+  size: number;
+}
+
 export type AutomabilityTag = "ui_ready" | "needs_db" | "multi_role" | "manual_review";
 
 export interface CaseTriageItem {
@@ -518,6 +523,8 @@ export interface ExecuteRequest {
   headless: boolean;
   readonly_mode?: boolean;
   max_steps?: number;
+  ignore_https_errors?: boolean;
+  full_page_screenshots?: boolean;
   login_username?: string;
   login_password?: string;
   role_credentials?: { role: string; username: string; password: string }[];

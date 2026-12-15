@@ -6,6 +6,7 @@ import type {
   DriveImportPreviewRequest,
   ExecuteRequest,
   ExportMeta,
+  FixtureInfo,
   FlowAnalysisResult,
   FlowEstimate,
   GoogleSheetsExportResponse,
@@ -211,6 +212,10 @@ export const api = {
     request<Run>("PUT", `/api/runs/${id}/test-cases`, { test_cases: testCases }),
   regenerateTestCase: (runId: string, caseId: string, instruction: string) =>
     request<Run>("POST", `/api/runs/${runId}/test-cases/${caseId}/regenerate`, { instruction }),
+  listFixtures: (runId: string) => request<FixtureInfo[]>("GET", `/api/runs/${runId}/fixtures`),
+  uploadFixture: (runId: string, file: File) => uploadFile<FixtureInfo[]>(`/api/runs/${runId}/fixtures`, file),
+  deleteFixture: (runId: string, name: string) =>
+    request<FixtureInfo[]>("DELETE", `/api/runs/${runId}/fixtures/${encodeURIComponent(name)}`),
   flowEstimate: (runId: string) => request<FlowEstimate>("GET", `/api/runs/${runId}/flows/estimate`),
   analyzeFlows: (runId: string) => request<FlowAnalysisResult>("POST", `/api/runs/${runId}/flows/analyze`),
   signoff: (id: string) => request<SignOffReport>("POST", `/api/runs/${id}/signoff`),

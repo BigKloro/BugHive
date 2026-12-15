@@ -76,7 +76,9 @@ _DOM_DISTILLER_JS = r"""
   let nextId = 1;
 
   for (const el of candidates) {
-    if (!isVisible(el)) continue;
+    // File inputs are often visually hidden behind a styled upload button: keep them targetable.
+    const isFileInput = el.tagName === 'INPUT' && (el.getAttribute('type') || '').toLowerCase() === 'file';
+    if (!isFileInput && !isVisible(el)) continue;
     if (elements.length >= 120) break;
 
     const tag = el.tagName.toLowerCase();
@@ -90,6 +92,9 @@ _DOM_DISTILLER_JS = r"""
     } else if (tag === 'select') {
       const selectedOpt = el.options && el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
       text = selectedOpt ? cleanText(selectedOpt.textContent, 120) : '';
+    } else if (isFileInput) {
+      const lbl = el.labels && el.labels[0] ? el.labels[0].innerText : '';
+      text = cleanText(lbl || el.getAttribute('title') || 'file upload', 120);
     } else {
       text = cleanText(el.innerText || el.textContent || '', 120);
     }
@@ -97,6 +102,8 @@ _DOM_DISTILLER_JS = r"""
     let value = '';
     if (isPassword) {
       value = el.value ? '[REDACTED]' : '';
+    } else if (isFileInput) {
+      value = cleanText(Array.from(el.files || []).map((f) => f.name).join(', '), 140);
     } else if (tag === 'input' || tag === 'textarea' || tag === 'select') {
       value = cleanText(el.value || '', 140);
     }
@@ -490,10 +497,11 @@ async def capture_annotated_screenshot(
     page: Page,
     out_path: Path,
     bbox: dict[str, float] | None = None,
+    full_page: bool = False,
 ) -> str:
-    """Capture viewport PNG, optionally draw a red target highlight box, and save as WebP."""
+    """Capture viewport (or full-page) PNG, optionally draw a red target highlight box, and save as WebP."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    png_bytes = await page.screenshot(type="png", full_page=False)
+    png_bytes = await page.screenshot(type="png", full_page=full_page)
 
     with Image.open(io.BytesIO(png_bytes)) as img_raw:
         img = img_raw.convert("RGBA")
@@ -501,11 +509,15 @@ async def capture_annotated_screenshot(
             vp = page.viewport_size or {"width": img.width, "height": img.height}
             scale_x = img.width / max(float(vp["width"]), 1.0)
             scale_y = img.height / max(float(vp["height"]), 1.0)
+            offset_y = 0.0
+            if full_page:  # bbox is viewport-relative: shift by scroll position, keep 1:1 aspect
+                scale_y = scale_x
+                offset_y = float(await page.evaluate("() => window.scrollY") or 0.0)
 
             x0 = max(0.0, float(bbox["x"]) * scale_x - 3.0)
-            y0 = max(0.0, float(bbox["y"]) * scale_y - 3.0)
+            y0 = max(0.0, (float(bbox["y"]) + offset_y) * scale_y - 3.0)
             x1 = min(float(img.width - 1), (float(bbox["x"]) + float(bbox["width"])) * scale_x + 3.0)
-            y1 = min(float(img.height - 1), (float(bbox["y"]) + float(bbox["height"])) * scale_y + 3.0)
+            y1 = min(float(img.height - 1), (float(bbox["y"]) + offset_y + float(bbox["height"])) * scale_y + 3.0)
 
             if x1 > x0 and y1 > y0:
                 overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))

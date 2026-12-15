@@ -303,6 +303,8 @@ class ExecuteRequest(BaseModel):
     headless: bool = True
     readonly_mode: bool = False
     max_steps: int = Field(default=15, ge=1, le=40)  # default 15; hard ceiling 40 for long forms
+    ignore_https_errors: bool = False  # opt-in for self-signed staging/UAT certs
+    full_page_screenshots: bool = False
     # Transient credentials & DB target: used for this request only, never persisted or echoed.
     login_username: str | None = None
     login_password: SecretStr | None = None
@@ -944,6 +946,76 @@ async def delete_run(run_id: str, db: DbDep, artifacts_dir: ArtifactsDirDep) -> 
     return {"deleted": True}
 
 
+# ---------------------------------------------------------------- upload fixtures
+
+_FIXTURE_MAX_BYTES = 10 * 1024 * 1024
+_FIXTURE_MAX_FILES = 20
+_FIXTURE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+class FixtureInfo(BaseModel):
+    name: str
+    size: int
+
+
+def sanitize_fixture_name(raw: str) -> str:
+    """Bare, filesystem-safe filename: drops any directory part, leading dots and odd characters."""
+    base = re.split(r"[\\/]", raw or "")[-1]
+    return _FIXTURE_NAME_RE.sub("_", base).strip("._ ")[:120]
+
+
+def _fixtures_dir(artifacts_dir: Path, run_id: str) -> Path:
+    if not _SAFE_RUN_ID_RE.match(run_id):
+        raise HTTPException(status_code=400, detail="Invalid run id.")
+    return artifacts_dir / run_id / "fixtures"
+
+
+def _list_fixtures(folder: Path) -> list[FixtureInfo]:
+    if not folder.is_dir():
+        return []
+    return [FixtureInfo(name=p.name, size=p.stat().st_size) for p in sorted(folder.iterdir()) if p.is_file()]
+
+
+@app.get("/api/runs/{run_id}/fixtures", response_model=list[FixtureInfo])
+async def list_fixtures(run_id: str, db: DbDep, artifacts_dir: ArtifactsDirDep) -> list[FixtureInfo]:
+    await _require_run(db, run_id)
+    return _list_fixtures(_fixtures_dir(artifacts_dir, run_id))
+
+
+@app.post("/api/runs/{run_id}/fixtures", response_model=list[FixtureInfo])
+async def upload_fixture(
+    run_id: str,
+    db: DbDep,
+    artifacts_dir: ArtifactsDirDep,
+    file: Annotated[UploadFile, File()],
+) -> list[FixtureInfo]:
+    await _require_run(db, run_id)
+    folder = _fixtures_dir(artifacts_dir, run_id)
+    name = sanitize_fixture_name(file.filename or "")
+    if not name:
+        raise HTTPException(status_code=400, detail="Invalid file name.")
+    existing = _list_fixtures(folder)
+    if len(existing) >= _FIXTURE_MAX_FILES and name not in {f.name for f in existing}:
+        raise HTTPException(status_code=400, detail=f"At most {_FIXTURE_MAX_FILES} fixtures per run.")
+    data = await _read_upload_bounded(file, max_bytes=_FIXTURE_MAX_BYTES)
+    if len(data) > _FIXTURE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Fixture exceeds 10 MB.")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_bytes(data)
+    return _list_fixtures(folder)
+
+
+@app.delete("/api/runs/{run_id}/fixtures/{name}", response_model=list[FixtureInfo])
+async def delete_fixture(run_id: str, name: str, db: DbDep, artifacts_dir: ArtifactsDirDep) -> list[FixtureInfo]:
+    await _require_run(db, run_id)
+    folder = _fixtures_dir(artifacts_dir, run_id)
+    target = (folder / name).resolve()
+    if name != sanitize_fixture_name(name) or target.parent != folder.resolve() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Fixture not found.")
+    target.unlink()
+    return _list_fixtures(folder)
+
+
 @app.put("/api/runs/{run_id}/test-cases")
 async def replace_test_cases(run_id: str, body: TestCasesReplace, db: DbDep) -> dict[str, Any]:
     run = await _require_run(db, run_id)
@@ -1303,6 +1375,7 @@ async def execute_test_cases(
     ui_cases = [tc for tc in selected if (tc.get("execution_mode") or "ui") != "db_only"]
     tc_by_id = {str(tc["id"]): tc for tc in selected}
 
+    fixtures_dir = _fixtures_dir(artifacts_dir, run_id)
     role_creds = [
         RoleCredential(role=c.role.strip(), username=c.username.strip(), password=c.password.get_secret_value())
         for c in body.role_credentials
@@ -1316,6 +1389,9 @@ async def execute_test_cases(
             headless=body.headless,
             readonly_mode=body.readonly_mode,
             max_steps=body.max_steps,
+            ignore_https_errors=body.ignore_https_errors,
+            full_page_screenshots=body.full_page_screenshots,
+            fixtures_dir=str(fixtures_dir) if fixtures_dir.is_dir() else None,
             model_pairing=pairing,
             login_username=body.login_username or None,
             login_password=password,
