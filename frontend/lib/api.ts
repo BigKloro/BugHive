@@ -1,5 +1,7 @@
 import type {
   CreateRunRequest,
+  DbConnectionTestResult,
+  DbProfilePublic,
   DriveFilesResponse,
   DriveImportPreviewRequest,
   ExecuteRequest,
@@ -242,6 +244,10 @@ export const api = {
     request<SiteMemoryResponse>("GET", origin ? `/api/site-memory?origin=${encodeURIComponent(origin)}` : "/api/site-memory"),
   clearSiteMemory: (origin?: string) =>
     request<{ deleted: number }>("DELETE", origin ? `/api/site-memory?origin=${encodeURIComponent(origin)}` : "/api/site-memory"),
+
+  dbProfiles: () => request<{ profiles: DbProfilePublic[] }>("GET", "/api/db/profiles"),
+  testDbConnection: (body: { db_profile?: string; db_dsn?: string }) =>
+    request<DbConnectionTestResult>("POST", "/api/db/test-connection", body),
 
   generate: (id: string, onEvent: (ev: StreamEvent) => void, signal?: AbortSignal) =>
     postSSE(`/api/runs/${id}/generate`, {}, onEvent, signal),

@@ -100,6 +100,10 @@ export function viewFromRun(run: Run): SwarmView {
       trajectory: ex.trajectory,
       duration_ms: ex.duration_ms,
       final_screenshot_path: ex.final_screenshot_path,
+      deviation_notes: ex.deviation_notes ?? [],
+      network_summary: ex.network_summary ?? [],
+      blocker_action_needed: ex.blocker_action_needed ?? null,
+      db_check_results: ex.db_check_results ?? [],
     };
   }
   view = { ...view, steps, results };
@@ -119,7 +123,7 @@ export function viewFromRun(run: Run): SwarmView {
   return view;
 }
 
-/** Full roster in display order: fixed swarm agents, any browser runners seen, then the sign-off author. */
+/** Full roster in display order: fixed swarm agents, any browser runners or DB verifiers seen, then the sign-off author. */
 export function rosterCards(view: SwarmView, pairing: ModelPairing): AgentCard[] {
   const placeholder = (agent: string, role: string, model: string): AgentCard => ({
     agent,
@@ -138,7 +142,11 @@ export function rosterCards(view: SwarmView, pairing: ModelPairing): AgentCard[]
   const runnerCards = runners.length
     ? runners.map((a) => view.agents[a])
     : [placeholder("browser-runner-1", "Browser Runner", tag("browser_model"))];
+  const dbVerifiers = Object.keys(view.agents)
+    .filter((a) => a.startsWith("db-verifier-"))
+    .sort()
+    .map((a) => view.agents[a]);
   const signoff =
     view.agents[SIGNOFF_AGENT] ?? placeholder(SIGNOFF_AGENT, "Sign-Off Author", tag("signoff_model"));
-  return [...cards, ...runnerCards, signoff];
+  return [...cards, ...runnerCards, ...dbVerifiers, signoff];
 }

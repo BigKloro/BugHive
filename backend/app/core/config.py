@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import json
+import os
+import re
 import shutil
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from dotenv import dotenv_values
 from pydantic import BaseModel
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.db_verify.guardrails import DbGuardrailError, detect_db_engine, mask_dsn
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
+_DB_PROFILE_ENV_RE = re.compile(r"^DB_PROFILE_([A-Za-z0-9_-]+)_URL$")
 
 CLIProvider = Literal["claude_code", "agy"]
 ModelRole = Literal["worker", "reviewer", "browser", "signoff"]
@@ -107,6 +114,8 @@ class Settings(BaseSettings):
     google_drive_folder_id: str = ""
     google_token_path: str = "storage/google_token.json"
 
+    db_profiles_json: str = ""
+
     @property
     def jira_enabled(self) -> bool:
         return bool(
@@ -155,6 +164,57 @@ class Settings(BaseSettings):
             browser_model=self.browser_model,
             signoff_model=self.signoff_model,
         )
+
+    def get_db_profiles_map(self) -> dict[str, str]:
+        """Return `{profile_name: dsn}` merged from `DB_PROFILES_JSON`, `.env`, and env vars."""
+        profiles: dict[str, str] = {}
+
+        raw_json = (self.db_profiles_json or "").strip()
+        if raw_json:
+            try:
+                parsed = json.loads(raw_json)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                for key, value in parsed.items():
+                    if isinstance(key, str) and isinstance(value, str):
+                        name = key.strip().lower()
+                        dsn = value.strip()
+                        if name and dsn:
+                            profiles[name] = dsn
+
+        env_file_path = PROJECT_ROOT / ".env"
+        if env_file_path.is_file():
+            for key, value in dotenv_values(env_file_path).items():
+                if key in os.environ or not isinstance(value, str):
+                    continue
+                match = _DB_PROFILE_ENV_RE.match(key)
+                if match and value.strip():
+                    profiles[match.group(1).lower()] = value.strip()
+
+        for key, value in os.environ.items():
+            match = _DB_PROFILE_ENV_RE.match(key)
+            if match and value.strip():
+                profiles[match.group(1).lower()] = value.strip()
+
+        return profiles
+
+    def list_db_profiles_public(self) -> list[dict[str, str]]:
+        """Return sorted public DB profile summaries (never exposing credentials)."""
+        items: list[dict[str, str]] = []
+        for name, dsn in sorted(self.get_db_profiles_map().items()):
+            try:
+                engine = detect_db_engine(dsn)
+            except DbGuardrailError:
+                continue
+            items.append(
+                {
+                    "name": name,
+                    "engine": engine,
+                    "masked_target": mask_dsn(dsn),
+                }
+            )
+        return items
 
 
 @lru_cache(maxsize=1)

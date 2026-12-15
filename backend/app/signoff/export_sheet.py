@@ -142,6 +142,24 @@ def _format_steps(tc: dict[str, Any]) -> str:
     return ""
 
 
+def _format_db_check_notes(db_results: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for chk in db_results:
+        tag = "DB PASS" if chk.get("passed") else "DB FAIL"
+        label = str(chk.get("label") or chk.get("check_id") or "check").strip()
+        err = str(chk.get("error") or "").strip()
+        if err:
+            parts.append(f"[{tag}] {label}: {err}")
+        elif chk.get("passed"):
+            actual = str(chk.get("actual_summary") or "").strip()
+            parts.append(f"[{tag}] {label}: {actual}" if actual else f"[{tag}] {label}")
+        else:
+            exp = str(chk.get("expected_summary") or "").strip()
+            act = str(chk.get("actual_summary") or "").strip()
+            parts.append(f"[{tag}] {label}: expected {exp}, actual {act}")
+    return " | ".join(parts)
+
+
 def _case_status_and_notes(
     tc: dict[str, Any],
     ex: dict[str, Any] | None,
@@ -156,23 +174,23 @@ def _case_status_and_notes(
     review_note = str(tc.get("review_note") or "").strip()
     deviations = [str(d).strip() for d in ex.get("deviation_notes", []) if str(d).strip()]
     dev_suffix = " | ".join(f"[Deviation] {d}" for d in deviations)
+    db_suffix = _format_db_check_notes(list(ex.get("db_check_results") or []))
 
-    def _with_deviations(base: str) -> str:
-        if base and dev_suffix:
-            return f"{base}\n{dev_suffix}"
-        return base or dev_suffix
+    def _with_extras(base: str) -> str:
+        parts = [p for p in (base, dev_suffix, db_suffix) if p]
+        return "\n".join(parts)
 
     if outcome == "test_passed":
-        return "Passed", _with_deviations(evidence or review_note)
+        return "Passed", _with_extras(evidence or review_note)
     if outcome == "bug_detected":
-        return "Failed", _with_deviations(evidence or review_note)
+        return "Failed", _with_extras(evidence or review_note)
     if outcome == "agent_blocked":
         reason = str(ex.get("failure_reason") or "unknown").strip()
         action_needed = str(ex.get("blocker_action_needed") or "").strip()
         blocked_note = f"BLOCKED ({reason}): {evidence}".strip()
         if action_needed:
             blocked_note = f"{blocked_note} | Action needed: {action_needed}"
-        return "Not Tested", _with_deviations(blocked_note)
+        return "Not Tested", _with_extras(blocked_note)
     return "Not Tested", review_note
 
 
@@ -483,6 +501,11 @@ def _build_defect_list_sheet(
         console_errs = defect.get("console_errors") or []
         if console_errs:
             note_parts.append("Console Errors:\n" + "\n".join(f"- {e}" for e in console_errs))
+        db_checks = defect.get("db_check_results") or []
+        if db_checks:
+            db_summary = _format_db_check_notes(db_checks)
+            if db_summary:
+                note_parts.append(f"Database Checks:\n{db_summary}")
         if defect.get("screenshot_path"):
             note_parts.append(f"Screenshot: {defect['screenshot_path']}")
 

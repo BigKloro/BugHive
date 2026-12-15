@@ -38,8 +38,10 @@ _VERDICT_COLORS = {
 _STATUS_FILL_HEX = {
     "PASSED": "D9EAD3",
     "Passed": "D9EAD3",
+    "PASS": "D9EAD3",
     "FAILED": "F4CCCC",
     "Failed": "F4CCCC",
+    "FAIL": "F4CCCC",
     "BLOCKED": "FFF2CC",
     "NOT_RUN": "EFEFEF",
     "Not Tested": "EFEFEF",
@@ -497,8 +499,8 @@ _BASE_PRINT_CSS = """
     font-size: 8.5pt;
     font-weight: 600;
   }
-  .st-PASSED, .st-Passed { background: #d9ead3; color: #166534; }
-  .st-FAILED, .st-Failed { background: #f4cccc; color: #991b1b; }
+  .st-PASSED, .st-Passed, .st-PASS { background: #d9ead3; color: #166534; }
+  .st-FAILED, .st-Failed, .st-FAIL { background: #f4cccc; color: #991b1b; }
   .st-BLOCKED { background: #fff2cc; color: #92400e; }
   .st-NOT_RUN, .st-NotTested { background: #efefef; color: #374151; }
   .st-Drop { background: #d9d2e9; color: #4c1d95; }
@@ -519,6 +521,19 @@ _BASE_PRINT_CSS = """
 
 def _esc(val: Any) -> str:
     return html.escape(str(val if val is not None else ""))
+
+
+def _format_db_sample_rows(sample_rows: list[dict[str, Any]], max_rows: int = 3) -> str:
+    if not sample_rows:
+        return "-"
+    rendered: list[str] = []
+    for row in sample_rows[:max_rows]:
+        if isinstance(row, dict):
+            rendered.append(", ".join(f"{k}={v}" for k, v in row.items()))
+        else:
+            rendered.append(str(row))
+    joined = " | ".join(rendered)
+    return joined if len(joined) <= 240 else f"{joined[:237]}..."
 
 
 def _status_badge(status: str) -> str:
@@ -802,6 +817,32 @@ def render_evidence_docx(
                     header_fill="E5E7EB",
                 )
 
+            db_results = ex.get("db_check_results") if ex else None
+            if db_results:
+                doc.add_paragraph()
+                p_db = doc.add_paragraph()
+                r_db = p_db.add_run("Database Verification")
+                r_db.bold = True
+                r_db.font.size = Pt(10)
+                db_rows = [
+                    (
+                        str(chk.get("label") or chk.get("check_id") or ""),
+                        "PASS" if chk.get("passed") else "FAIL",
+                        str(chk.get("row_count", 0)),
+                        str(chk.get("expected_summary") or "-"),
+                        str(chk.get("error") or chk.get("actual_summary") or "-"),
+                        _format_db_sample_rows(chk.get("sample_rows") or []),
+                    )
+                    for chk in db_results
+                ]
+                _add_styled_table(
+                    doc,
+                    ("Label", "Status", "Rows", "Expected", "Actual / Error", "Sample Data"),
+                    db_rows,
+                    header_fill="CFE2F3",
+                    status_col=1,
+                )
+
             if ex:
                 shots = _select_screenshots(ex, screenshot_mode)
                 for caption, rel_path in shots:
@@ -915,6 +956,26 @@ async def render_evidence_pdf(
                     f"<th>Thought</th><th>Outcome</th></tr></thead><tbody>{t_rows}</tbody></table>"
                 )
 
+            db_html = ""
+            if ex and ex.get("db_check_results"):
+                d_rows = "".join(
+                    "<tr>"
+                    f"<td>{_esc(chk.get('label') or chk.get('check_id') or '')}</td>"
+                    f"<td>{_status_badge('PASS' if chk.get('passed') else 'FAIL')}</td>"
+                    f"<td>{_esc(chk.get('row_count', 0))}</td>"
+                    f"<td>{_esc(chk.get('expected_summary') or '-')}</td>"
+                    f"<td>{_esc(chk.get('error') or chk.get('actual_summary') or '-')}</td>"
+                    f"<td>{_esc(_format_db_sample_rows(chk.get('sample_rows') or []))}</td>"
+                    "</tr>"
+                    for chk in ex["db_check_results"]
+                )
+                db_html = (
+                    "<h3>Database Verification</h3>"
+                    "<table><thead><tr><th>Label</th><th>Status</th><th>Rows</th>"
+                    "<th>Expected</th><th>Actual / Error</th><th>Sample Data</th>"
+                    f"</tr></thead><tbody>{d_rows}</tbody></table>"
+                )
+
             shots_html = ""
             if ex:
                 shot_blocks: list[str] = []
@@ -951,7 +1012,7 @@ async def render_evidence_pdf(
                 f"<strong>Goal:</strong> {_esc(tc.get('navigation_goal', ''))}<br>"
                 f"<strong>Expected:</strong> {_esc(item['expected_result'])}<br>"
                 f"<strong>Evidence:</strong> {_esc(evidence_text)}</p>"
-                f"{traj_html}{shots_html}"
+                f"{traj_html}{db_html}{shots_html}"
                 "</div>"
             )
 

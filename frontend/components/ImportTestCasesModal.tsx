@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from "react";
 import type {
+  DbProfilePublic,
   DriveFileItem,
   ExecuteRequest,
   GoogleSheetsStatus,
@@ -26,6 +27,9 @@ const MAPPING_FIELDS: ReadonlyArray<readonly [ImportField, string]> = [
   ["source_req_ids", "Requirement IDs"],
   ["status", "Status / Approve"],
   ["review_note", "Notes"],
+  ["execution_mode", "Execution mode"],
+  ["db_query", "DB Query (SQL)"],
+  ["db_expected", "DB Expected"],
 ];
 
 const AUTH_MODE_LABEL: Record<"oauth" | "service_account" | "public_link", string> = {
@@ -72,11 +76,12 @@ function mappingFromPreview(res: ImportPreviewResponse): Record<ImportField, str
 interface Props {
   run: Run;
   googleSheets: GoogleSheetsStatus | null;
+  dbProfiles: DbProfilePublic[];
   onClose: () => void;
   onCommitted: (updatedRun: Run, nextAction: "review" | "execute", execReq?: ExecuteRequest) => void;
 }
 
-export default function ImportTestCasesModal({ run, googleSheets, onClose, onCommitted }: Props) {
+export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, onClose, onCommitted }: Props) {
   const [tab, setTab] = useState<"file" | "drive">("file");
   const [file, setFile] = useState<File | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -109,6 +114,9 @@ export default function ImportTestCasesModal({ run, googleSheets, onClose, onCom
   const [headless, setHeadless] = useState(true);
   const [loginUsername, setLoginUsername] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
+  const [pickedDbMode, setPickedDbMode] = useState<"profile" | "dsn" | null>(null);
+  const [pickedDbProfile, setPickedDbProfile] = useState<string | null>(null);
+  const [dbDsn, setDbDsn] = useState("");
 
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -128,6 +136,14 @@ export default function ImportTestCasesModal({ run, googleSheets, onClose, onCom
   const needsDriveReconnect = Boolean(googleSheets?.connected && !googleSheets.can_import);
   const existingCount = run.test_cases.length;
   const effectiveMode: "replace" | "append" = existingCount > 0 ? mode : "replace";
+  const dbMode: "profile" | "dsn" =
+    pickedDbMode === "profile" && dbProfiles.length === 0
+      ? "dsn"
+      : (pickedDbMode ?? (dbProfiles.length > 0 ? "profile" : "dsn"));
+  const dbProfile =
+    pickedDbProfile !== null && dbProfiles.some((p) => p.name === pickedDbProfile)
+      ? pickedDbProfile
+      : (dbProfiles[0]?.name ?? "");
 
   const applyPreview = (res: ImportPreviewResponse) => {
     setPreview(res);
@@ -280,6 +296,14 @@ export default function ImportTestCasesModal({ run, googleSheets, onClose, onCom
     : [];
   const selectedCount = validIndices.filter((idx) => selected.has(idx)).length;
   const allValidSelected = validIndices.length > 0 && selectedCount === validIndices.length;
+  const selectedNeedDb = preview
+    ? preview.test_cases.some(
+        (tc, idx) =>
+          tc.valid &&
+          selected.has(idx) &&
+          ((tc.execution_mode ?? "ui") !== "ui" || (tc.db_checks?.length ?? 0) > 0),
+      )
+    : false;
 
   const toggleRow = (idx: number) => {
     setSelected((prev) => {
@@ -312,6 +336,8 @@ export default function ImportTestCasesModal({ run, googleSheets, onClose, onCom
         source_req_ids: tc.source_req_ids,
         approved: true,
         review_note: tc.review_note,
+        execution_mode: tc.execution_mode ?? "ui",
+        db_checks: tc.db_checks ?? [],
       }));
 
     const sourceNote: SpecNote = {
@@ -346,10 +372,16 @@ export default function ImportTestCasesModal({ run, googleSheets, onClose, onCom
           if (loginUsername.trim()) execReq.login_username = loginUsername.trim();
           if (loginPassword) execReq.login_password = loginPassword;
         }
+        if (selectedNeedDb) {
+          if (dbMode === "dsn" && dbDsn.trim()) execReq.db_dsn = dbDsn.trim();
+          else if (dbMode === "profile" && dbProfile) execReq.db_profile = dbProfile;
+        }
         setLoginPassword(""); // runtime only: cleared immediately after commit, never persisted
+        setDbDsn(""); // runtime only: cleared immediately after commit, never persisted
         onCommitted(updatedRun, "execute", execReq);
       } else {
         setLoginPassword("");
+        setDbDsn("");
         onCommitted(updatedRun, "review");
       }
     } catch (e) {
@@ -798,6 +830,8 @@ export default function ImportTestCasesModal({ run, googleSheets, onClose, onCom
                       <tbody>
                         {preview.test_cases.map((tc, idx) => {
                           const checked = tc.valid && selected.has(idx);
+                          const tcMode = tc.execution_mode ?? "ui";
+                          const dbCount = tc.db_checks?.length ?? 0;
                           return (
                             <tr key={`${tc.row_number}-${idx}`} className={tc.valid ? "" : "invalid"}>
                               <td>
@@ -811,7 +845,15 @@ export default function ImportTestCasesModal({ run, googleSheets, onClose, onCom
                               </td>
                               <td className="mono whitespace-nowrap">{tc.test_id || `Row ${tc.row_number}`}</td>
                               <td className="min-w-40">
-                                <div className="font-medium text-ink">{tc.title || "(Untitled)"}</div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-medium text-ink">{tc.title || "(Untitled)"}</span>
+                                  {tcMode !== "ui" && (
+                                    <Pill tone="acc">
+                                      {tcMode === "db_only" ? "DB Only" : "UI + DB"}
+                                      {dbCount > 0 ? ` · ${dbCount}` : ""}
+                                    </Pill>
+                                  )}
+                                </div>
                                 {!tc.valid && tc.issues.length > 0 && (
                                   <div className="mt-1 flex flex-wrap gap-1">
                                     {tc.issues.map((issue, issueIdx) => (
@@ -829,12 +871,16 @@ export default function ImportTestCasesModal({ run, googleSheets, onClose, onCom
                               </td>
                               <td className="max-w-52">
                                 <div className="line-clamp-2 text-mute" title={tc.navigation_goal}>
-                                  {tc.navigation_goal || "—"}
+                                  {tc.navigation_goal || (tcMode === "db_only" ? "DB checks only" : "—")}
                                 </div>
                               </td>
                               <td className="max-w-52">
-                                <div className="line-clamp-2 text-mute" title={tc.expected_observable_assertion}>
-                                  {tc.expected_observable_assertion || "—"}
+                                <div
+                                  className="line-clamp-2 text-mute"
+                                  title={tc.expected_observable_assertion || (dbCount > 0 ? tc.db_checks?.[0]?.query || "" : "")}
+                                >
+                                  {tc.expected_observable_assertion ||
+                                    (dbCount > 0 ? tc.db_checks?.[0]?.query || "—" : "—")}
                                 </div>
                               </td>
                               <td className="whitespace-nowrap">
@@ -866,6 +912,9 @@ export default function ImportTestCasesModal({ run, googleSheets, onClose, onCom
                     <span>Execution options (for Import &amp; Execute)</span>
                     <span className="text-[12.5px] font-normal text-mute">
                       ×{concurrency} runner{concurrency === "1" ? "" : "s"} · {headless ? "Headless" : "Visible browser"}
+                      {selectedNeedDb
+                        ? ` · DB: ${dbMode === "profile" && dbProfile ? dbProfile : dbDsn.trim() ? "Transient DSN" : "not set"}`
+                        : ""}
                     </span>
                   </summary>
                   <div className="rows mt-2">
@@ -935,6 +984,79 @@ export default function ImportTestCasesModal({ run, googleSheets, onClose, onCom
                             onChange={(e) => setLoginPassword(e.target.value)}
                           />
                         </div>
+                      </>
+                    )}
+                    {selectedNeedDb && (
+                      <>
+                        <div className="row py-2.5">
+                          <div>
+                            <span className="t text-[13.5px]">Database target</span>
+                            <span className="d text-[12.5px]">
+                              Read-only database for imported DB verification checks.
+                            </span>
+                          </div>
+                          <Segmented
+                            label="Import database target"
+                            options={[
+                              ["profile", "Configured profile"],
+                              ["dsn", "Transient DSN"],
+                            ] as const}
+                            value={dbMode}
+                            onChange={setPickedDbMode}
+                            disabled={
+                              committing !== null
+                                ? ["profile", "dsn"]
+                                : dbProfiles.length === 0
+                                  ? ["profile"]
+                                  : []
+                            }
+                          />
+                        </div>
+                        {dbMode === "profile" && dbProfiles.length > 0 ? (
+                          <div className="row py-2.5">
+                            <div>
+                              <label className="t text-[13.5px]" htmlFor="imp-db-profile">
+                                Database profile
+                              </label>
+                              <span className="d text-[12.5px]">Configured read-only target in backend .env.</span>
+                            </div>
+                            <select
+                              id="imp-db-profile"
+                              className="field min-w-0 sm:w-72"
+                              disabled={committing !== null}
+                              value={dbProfile}
+                              onChange={(e) => setPickedDbProfile(e.target.value)}
+                            >
+                              {dbProfiles.map((p) => (
+                                <option key={p.name} value={p.name}>
+                                  {p.name} ({p.engine} · {p.masked_target})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : (
+                          <div className="row py-2.5">
+                            <div>
+                              <label className="t text-[13.5px]" htmlFor="imp-db-dsn">
+                                Read-only database DSN
+                              </label>
+                              <span className="d text-[12.5px]" id="imp-db-dsn-hint">
+                                Runtime only: read-only enforced, never saved or sent to the model.
+                              </span>
+                            </div>
+                            <input
+                              id="imp-db-dsn"
+                              className="field min-w-0 sm:w-72"
+                              type="password"
+                              autoComplete="new-password"
+                              aria-describedby="imp-db-dsn-hint"
+                              placeholder="postgresql://readonly@host:5432/db or sqlite:///path/to/app.db"
+                              disabled={committing !== null}
+                              value={dbDsn}
+                              onChange={(e) => setDbDsn(e.target.value)}
+                            />
+                          </div>
+                        )}
                       </>
                     )}
                   </div>
