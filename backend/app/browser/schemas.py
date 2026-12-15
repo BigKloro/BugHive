@@ -117,6 +117,8 @@ class BrowserDecision(BaseModel):
     blocker_action_needed: str | None = None
     outcome: BrowserOutcome = "in_progress"
     evidence_summary: str | None = None
+    # On finish: short non-secret identifiers created by this test (e.g. record_id) for later tests.
+    captured_vars: dict[str, str] = Field(default_factory=dict)
 
 
 class StepRecord(BaseModel):
@@ -168,6 +170,8 @@ class BrowserRunRequest(BaseModel):
     worker_name: str = "browser-runner-1"
     model_pairing: ModelPairingConfig = Field(default_factory=ModelPairingConfig)
     site_memory_notes: list[str] = Field(default_factory=list)
+    # Sequential flows: sanitized captured_vars from earlier tests in the same execution.
+    upstream_context: dict[str, str] = Field(default_factory=dict)
     # Transient runtime-only credentials (never persisted to SQLite or sent to LLMs)
     login_username: str | None = None
     login_password: str | None = Field(default=None, repr=False, exclude=True)
@@ -242,3 +246,4 @@ class BrowserRunResult(BaseModel):
     db_check_results: list[dict[str, Any]] = Field(default_factory=list)
     api_logs: list[dict[str, Any]] = Field(default_factory=list)
     api_check_results: list[dict[str, Any]] = Field(default_factory=list)
+    captured_vars: dict[str, str] = Field(default_factory=dict)

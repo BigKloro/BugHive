@@ -148,7 +148,9 @@ Each milestone below is designed to ship independently as a small, verifiable PR
 
 ---
 
-### Milestone 2F — Cross-TC Shared Runtime Context for Sequential Flows
+### Milestone 2F — Cross-TC Shared Runtime Context for Sequential Flows (`COMPLETED`)
+
+> Shipped: `BrowserDecision.captured_vars` on a `test_passed` finish, sanitized by `sanitize_captured_vars` (snake_case keys ≤40 chars, max 10, values ≤200 chars; drops keys with parts like password/token/secret/key/session/otp/pin/card and any value containing a runtime password). In `sequential` order, cases now run in the user's order across UI and DB/API-only cases (DB-only is no longer hoisted first); captured values flow forward as `upstream_context` ("Upstream Flow Context" prompt line) and into DB check params (`:record_id` / `{{record_id}}`). Evidence shows "Passed to next tests" live. Not persisted to SQLite (a rerun of a single downstream case starts without context). Tests: `backend/tests/test_shared_flow_context.py`.
 **Problem:** In chained sequential workflows (e.g., *TC-01 Create Application* → *TC-02 Reviewer Approves Application* → *TC-03 Verify DB Record*), downstream tests need the identifier created by an upstream test.
 
 **Scope:**

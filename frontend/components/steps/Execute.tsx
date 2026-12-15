@@ -391,6 +391,16 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
           </div>
         </div>
       )}
+      {"captured_vars" in result && result.captured_vars && Object.keys(result.captured_vars).length > 0 && (
+        <p className="d mt-2 text-[13px]">
+          <b>Passed to next tests:</b>{" "}
+          <span className="mono">
+            {Object.entries(result.captured_vars)
+              .map(([k, v]) => `${k}=${v}`)
+              .join(", ")}
+          </span>
+        </p>
+      )}
       {isDbOnly ? (
         <>
           {result.evidence_summary && <p className="hint mt-0">{result.evidence_summary}</p>}

@@ -551,6 +551,7 @@ async def _evaluate_post_checks(
     resolved_dsn: str | None,
     dsn_error: str | None,
     cfg: Settings,
+    flow_context: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run deterministic read-only DB checks and map results to execution fields."""
     raw_checks = list(tc.get("db_checks") or [])
@@ -599,6 +600,8 @@ async def _evaluate_post_checks(
         "test_id": str(tc.get("test_id") or ""),
         "run_id": str(run["id"]),
     }
+    # Sanitized captured_vars from this/earlier tests in a sequential flow (bind :record_id etc.).
+    ctx = {**(flow_context or {}), **ctx}
     secrets: tuple[str, ...] = (password,) if password else ()
     results, status_code = await anyio.to_thread.run_sync(
         lambda: run_db_checks(
@@ -1453,6 +1456,20 @@ async def execute_test_cases(
         )
         for tc in ui_cases
     ]
+    # Sequential: keep the user's order across UI and non-UI cases (TC-01 UI -> TC-02 DB ...);
+    # parallel: non-UI cases first, then the browser suite (unchanged).
+    req_by_id = {r.test_case_id: r for r in requests}
+    segments: list[tuple[bool, list[Any]]] = []
+    if is_sequential:
+        for tc in selected:
+            is_ui = str(tc["id"]) in req_by_id
+            item = req_by_id[str(tc["id"])] if is_ui else tc
+            if segments and segments[-1][0] == is_ui:
+                segments[-1][1].append(item)
+            else:
+                segments.append((is_ui, [item]))
+    else:
+        segments = [(False, db_only_cases), (True, requests)]
     previous_status = run["status"]
     await db.clear_executions(run_id, [tc["id"] for tc in selected])
     await db.update_run_fields(run_id, status="executing")
@@ -1477,279 +1494,295 @@ async def execute_test_cases(
         executed = 0
         finished = False
         halted_by_failure = False
+        shared_ctx: dict[str, str] = {}  # sequential flow context (sanitized captured_vars)
         try:
-            for tc in db_only_cases:
-                tc_id = str(tc["id"])
-                test_id = str(tc["test_id"])
-                persona = str(tc.get("persona") or "")
-                db_exec_run_id = f"db_{uuid.uuid4().hex[:10]}"
-                started_iso = _now_iso()
-                started_at[tc_id] = started_iso
-                t0 = time.perf_counter()
-                is_api = (tc.get("execution_mode") or "ui") == "api_only"
-                worker = "api-verifier-1" if is_api else "db-verifier-1"
-                v_role = "API Verifier" if is_api else "DB Verifier"
-                v_model = "deterministic-http" if is_api else "deterministic-sql"
-                v_kind = "API" if is_api else "DB"
-
-                db_work_ev = {
-                    "event": "swarm.agent_status",
-                    "data": {
-                        "agent": worker,
-                        "role": v_role,
-                        "model": v_model,
-                        "status": "working",
-                        "detail": f"Running {test_id}: {tc.get('title') or v_kind + ' verification'}",
-                        "timestamp": started_iso,
-                    },
-                }
-                events.append(db_work_ev)
-                yield _sse(db_work_ev["event"], db_work_ev["data"])
-
-                yield _sse(
-                    "browser.started",
-                    {
-                        "run_id": db_exec_run_id,
-                        "test_case_id": tc_id,
-                        "test_id": test_id,
-                        "worker_name": worker,
-                        "persona": persona,
-                        "start_url": run["target_url"],
-                        "allowed_hosts": [],
-                        "max_steps": 1,
-                    },
-                )
-
-                if is_api:
-                    post = await _evaluate_api_only(tc, run=run, body=body, password=password)
-                else:
-                    post = await _evaluate_post_checks(
-                        tc,
-                        base_evidence="",
-                        run=run,
-                        body=body,
-                        password=password,
-                        resolved_dsn=resolved_dsn,
-                        dsn_error=dsn_error,
-                        cfg=cfg,
-                    )
-                duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-                db_result = BrowserRunResult(
-                    run_id=db_exec_run_id,
-                    test_case_id=tc_id,
-                    test_id=test_id,
-                    worker_name=worker,
-                    persona=persona,
-                    outcome=post["outcome"],
-                    failure_reason=post["failure_reason"],
-                    steps_taken=0,
-                    max_steps=1,
-                    evidence_summary=post["evidence_summary"],
-                    console_errors=[],
-                    trajectory=[],
-                    duration_ms=duration_ms,
-                    final_screenshot_path=None,
-                    deviation_notes=[],
-                    network_summary=[],
-                    blocker_action_needed=post["blocker_action_needed"],
-                    db_check_results=post.get("db_check_results", []),
-                    api_logs=post.get("api_logs", []),
-                    api_check_results=post.get("api_check_results", []),
-                )
-                result_data = db_result.model_dump(mode="json")
-                await db.save_execution(run_id, {**result_data, "started_at": started_iso})
-                executed += 1
-
-                db_msg_ev = {
-                    "event": "swarm.message",
-                    "data": {
-                        "sender": worker,
-                        "recipient": "signoff-author",
-                        "kind": "result" if result_data["outcome"] == "test_passed" else "warning",
-                        "text": (
-                            f"{test_id} {v_kind} verification finished as {result_data['outcome']}: "
-                            f"{result_data['evidence_summary'][:140]}"
-                        ),
-                        "timestamp": _now_iso(),
-                    },
-                }
-                events.append(db_msg_ev)
-                yield _sse(db_msg_ev["event"], db_msg_ev["data"])
-
-                yield _sse("browser.completed", result_data)
-
-                db_done_ev = {
-                    "event": "swarm.agent_status",
-                    "data": {
-                        "agent": worker,
-                        "role": v_role,
-                        "model": v_model,
-                        "status": "done",
-                        "detail": f"Finished {test_id} ({result_data['outcome']})",
-                        "timestamp": _now_iso(),
-                    },
-                }
-                events.append(db_done_ev)
-                yield _sse(db_done_ev["event"], db_done_ev["data"])
-                if stop_early and result_data["outcome"] != "test_passed":
-                    halted_by_failure = True
+            for seg_is_ui, seg_items in segments:
+                if halted_by_failure:
                     break
+                if not seg_is_ui:
+                    for tc in seg_items:
+                        tc_id = str(tc["id"])
+                        test_id = str(tc["test_id"])
+                        persona = str(tc.get("persona") or "")
+                        db_exec_run_id = f"db_{uuid.uuid4().hex[:10]}"
+                        started_iso = _now_iso()
+                        started_at[tc_id] = started_iso
+                        t0 = time.perf_counter()
+                        is_api = (tc.get("execution_mode") or "ui") == "api_only"
+                        worker = "api-verifier-1" if is_api else "db-verifier-1"
+                        v_role = "API Verifier" if is_api else "DB Verifier"
+                        v_model = "deterministic-http" if is_api else "deterministic-sql"
+                        v_kind = "API" if is_api else "DB"
 
-            if requests and not halted_by_failure:
-                suite = stream_parallel_suite(
-                    requests,
-                    agent_factory=lambda: agent_builder(run_artifacts_dir),
-                    concurrency=effective_concurrency(pairing.provider, body.concurrency),
-                    sequential=is_sequential,
-                    stop_on_failure=stop_early,
-                    playbook=playbook,
-                    on_playbook_update=_persist_playbook if playbook is not None else None,
-                )
-                async with aclosing(suite) as stream:
-                    async for ev in stream:
-                        data = ev["data"]
-                        if _persistable(ev):
-                            events.append(ev)
-                        elif ev["event"] == "browser.started":
-                            started_at[data["test_case_id"]] = _now_iso()
-                        elif ev["event"] == "browser.completed":
-                            tc = tc_by_id.get(str(data.get("test_case_id") or ""))
-                            api_logs = list(data.get("api_logs") or [])
-                            data = {
-                                **data,
-                                "api_logs": api_logs,
-                                "api_check_results": list(data.get("api_check_results") or []),
-                            }
-                            original_ui_outcome = data.get("outcome")
+                        db_work_ev = {
+                            "event": "swarm.agent_status",
+                            "data": {
+                                "agent": worker,
+                                "role": v_role,
+                                "model": v_model,
+                                "status": "working",
+                                "detail": f"Running {test_id}: {tc.get('title') or v_kind + ' verification'}",
+                                "timestamp": started_iso,
+                            },
+                        }
+                        events.append(db_work_ev)
+                        yield _sse(db_work_ev["event"], db_work_ev["data"])
 
-                            # Step A: Evaluate deterministic API assertions against captured logs.
-                            raw_api_checks = (
-                                list(tc.get("api_checks") or []) if tc is not None else []
+                        yield _sse(
+                            "browser.started",
+                            {
+                                "run_id": db_exec_run_id,
+                                "test_case_id": tc_id,
+                                "test_id": test_id,
+                                "worker_name": worker,
+                                "persona": persona,
+                                "start_url": run["target_url"],
+                                "allowed_hosts": [],
+                                "max_steps": 1,
+                            },
+                        )
+
+                        if is_api:
+                            post = await _evaluate_api_only(tc, run=run, body=body, password=password)
+                        else:
+                            post = await _evaluate_post_checks(
+                                tc,
+                                base_evidence="",
+                                run=run,
+                                body=body,
+                                password=password,
+                                resolved_dsn=resolved_dsn,
+                                dsn_error=dsn_error,
+                                cfg=cfg,
+                                flow_context=shared_ctx,
                             )
-                            api_failed = False
-                            if raw_api_checks:
-                                api_results = evaluate_api_checks(raw_api_checks, api_logs)
-                                data["api_check_results"] = [
-                                    r.model_dump(mode="json") for r in api_results
-                                ]
-                                if original_ui_outcome == "test_passed":
-                                    failed_api = [r for r in api_results if not r.passed]
-                                    if failed_api:
-                                        api_failed = True
-                                        fail_notes = [
-                                            (
-                                                f"API check failed: {r.label} — "
-                                                f"expected {r.expected_summary}, "
-                                                f"actual {r.actual_summary}"
-                                                + (
-                                                    f" ({r.error})"
-                                                    if r.error and r.error not in r.actual_summary
-                                                    else ""
-                                                )
-                                            )
-                                            for r in failed_api
-                                        ]
-                                        data["outcome"] = "bug_detected"
-                                        data["evidence_summary"] = _append_evidence(
-                                            str(data.get("evidence_summary") or ""),
-                                            "; ".join(fail_notes),
-                                        )
-                                    else:
-                                        data["evidence_summary"] = _append_evidence(
-                                            str(data.get("evidence_summary") or ""),
-                                            f"API checks passed ({len(api_results)}/{len(api_results)}).",
-                                        )
+                        duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                        db_result = BrowserRunResult(
+                            run_id=db_exec_run_id,
+                            test_case_id=tc_id,
+                            test_id=test_id,
+                            worker_name=worker,
+                            persona=persona,
+                            outcome=post["outcome"],
+                            failure_reason=post["failure_reason"],
+                            steps_taken=0,
+                            max_steps=1,
+                            evidence_summary=post["evidence_summary"],
+                            console_errors=[],
+                            trajectory=[],
+                            duration_ms=duration_ms,
+                            final_screenshot_path=None,
+                            deviation_notes=[],
+                            network_summary=[],
+                            blocker_action_needed=post["blocker_action_needed"],
+                            db_check_results=post.get("db_check_results", []),
+                            api_logs=post.get("api_logs", []),
+                            api_check_results=post.get("api_check_results", []),
+                        )
+                        result_data = db_result.model_dump(mode="json")
+                        await db.save_execution(run_id, {**result_data, "started_at": started_iso})
+                        executed += 1
 
-                            # Step B: Evaluate read-only DB checks whenever original UI passed.
-                            needs_db = tc is not None and (
-                                (tc.get("execution_mode") or "ui") == "ui_db"
-                                or bool(tc.get("db_checks"))
-                            )
-                            if needs_db and original_ui_outcome == "test_passed":
-                                assert tc is not None
-                                db_work_ev = {
-                                    "event": "swarm.agent_status",
-                                    "data": {
-                                        "agent": "db-verifier-1",
-                                        "role": "DB Verifier",
-                                        "model": "deterministic-sql",
-                                        "status": "working",
-                                        "detail": f"Verifying DB state for {tc['test_id']}",
-                                        "timestamp": _now_iso(),
-                                    },
-                                }
-                                events.append(db_work_ev)
-                                yield _sse(db_work_ev["event"], db_work_ev["data"])
+                        db_msg_ev = {
+                            "event": "swarm.message",
+                            "data": {
+                                "sender": worker,
+                                "recipient": "signoff-author",
+                                "kind": "result" if result_data["outcome"] == "test_passed" else "warning",
+                                "text": (
+                                    f"{test_id} {v_kind} verification finished as {result_data['outcome']}: "
+                                    f"{result_data['evidence_summary'][:140]}"
+                                ),
+                                "timestamp": _now_iso(),
+                            },
+                        }
+                        events.append(db_msg_ev)
+                        yield _sse(db_msg_ev["event"], db_msg_ev["data"])
 
-                                post = await _evaluate_post_checks(
-                                    tc,
-                                    base_evidence=str(data.get("evidence_summary") or ""),
-                                    run=run,
-                                    body=body,
-                                    password=password,
-                                    resolved_dsn=resolved_dsn,
-                                    dsn_error=dsn_error,
-                                    cfg=cfg,
-                                )
-                                if api_failed:
-                                    combined_outcome = "bug_detected"
-                                    combined_failure_reason = None
-                                    combined_blocker = None
-                                else:
-                                    combined_outcome = post["outcome"]
-                                    combined_failure_reason = post["failure_reason"]
-                                    combined_blocker = post["blocker_action_needed"]
+                        yield _sse("browser.completed", result_data)
 
+                        db_done_ev = {
+                            "event": "swarm.agent_status",
+                            "data": {
+                                "agent": worker,
+                                "role": v_role,
+                                "model": v_model,
+                                "status": "done",
+                                "detail": f"Finished {test_id} ({result_data['outcome']})",
+                                "timestamp": _now_iso(),
+                            },
+                        }
+                        events.append(db_done_ev)
+                        yield _sse(db_done_ev["event"], db_done_ev["data"])
+                        if stop_early and result_data["outcome"] != "test_passed":
+                            halted_by_failure = True
+                            break
+
+                else:
+                    if shared_ctx:  # context from earlier segments of this sequential flow
+                        seg_items = [
+                            r.model_copy(update={"upstream_context": {**r.upstream_context, **shared_ctx}})
+                            for r in seg_items
+                        ]
+                    suite = stream_parallel_suite(
+                        seg_items,
+                        agent_factory=lambda: agent_builder(run_artifacts_dir),
+                        concurrency=effective_concurrency(pairing.provider, body.concurrency),
+                        sequential=is_sequential,
+                        stop_on_failure=stop_early,
+                        playbook=playbook,
+                        on_playbook_update=_persist_playbook if playbook is not None else None,
+                    )
+                    async with aclosing(suite) as stream:
+                        async for ev in stream:
+                            data = ev["data"]
+                            if _persistable(ev):
+                                events.append(ev)
+                            elif ev["event"] == "browser.started":
+                                started_at[data["test_case_id"]] = _now_iso()
+                            elif ev["event"] == "browser.completed":
+                                tc = tc_by_id.get(str(data.get("test_case_id") or ""))
+                                api_logs = list(data.get("api_logs") or [])
                                 data = {
                                     **data,
-                                    "outcome": combined_outcome,
-                                    "failure_reason": combined_failure_reason,
-                                    "blocker_action_needed": combined_blocker,
-                                    "evidence_summary": post["evidence_summary"],
-                                    "db_check_results": post["db_check_results"],
+                                    "api_logs": api_logs,
+                                    "api_check_results": list(data.get("api_check_results") or []),
                                 }
+                                original_ui_outcome = data.get("outcome")
 
-                                db_msg_ev = {
-                                    "event": "swarm.message",
-                                    "data": {
-                                        "sender": "db-verifier-1",
-                                        "recipient": "signoff-author",
-                                        "kind": (
-                                            "result"
-                                            if post["outcome"] == "test_passed"
-                                            else "warning"
-                                        ),
-                                        "text": (
-                                            f"{tc['test_id']} post-UI DB checks -> "
-                                            f"{post['outcome']}: "
-                                            f"{post['evidence_summary'][:140]}"
-                                        ),
-                                        "timestamp": _now_iso(),
-                                    },
-                                }
-                                events.append(db_msg_ev)
-                                yield _sse(db_msg_ev["event"], db_msg_ev["data"])
+                                # Step A: Evaluate deterministic API assertions against captured logs.
+                                raw_api_checks = (
+                                    list(tc.get("api_checks") or []) if tc is not None else []
+                                )
+                                api_failed = False
+                                if raw_api_checks:
+                                    api_results = evaluate_api_checks(raw_api_checks, api_logs)
+                                    data["api_check_results"] = [
+                                        r.model_dump(mode="json") for r in api_results
+                                    ]
+                                    if original_ui_outcome == "test_passed":
+                                        failed_api = [r for r in api_results if not r.passed]
+                                        if failed_api:
+                                            api_failed = True
+                                            fail_notes = [
+                                                (
+                                                    f"API check failed: {r.label} — "
+                                                    f"expected {r.expected_summary}, "
+                                                    f"actual {r.actual_summary}"
+                                                    + (
+                                                        f" ({r.error})"
+                                                        if r.error and r.error not in r.actual_summary
+                                                        else ""
+                                                    )
+                                                )
+                                                for r in failed_api
+                                            ]
+                                            data["outcome"] = "bug_detected"
+                                            data["evidence_summary"] = _append_evidence(
+                                                str(data.get("evidence_summary") or ""),
+                                                "; ".join(fail_notes),
+                                            )
+                                        else:
+                                            data["evidence_summary"] = _append_evidence(
+                                                str(data.get("evidence_summary") or ""),
+                                                f"API checks passed ({len(api_results)}/{len(api_results)}).",
+                                            )
 
-                                db_done_ev = {
-                                    "event": "swarm.agent_status",
-                                    "data": {
-                                        "agent": "db-verifier-1",
-                                        "role": "DB Verifier",
-                                        "model": "deterministic-sql",
-                                        "status": "done",
-                                        "detail": f"Verified {tc['test_id']} ({post['outcome']})",
-                                        "timestamp": _now_iso(),
-                                    },
-                                }
-                                events.append(db_done_ev)
-                                yield _sse(db_done_ev["event"], db_done_ev["data"])
+                                # Step B: Evaluate read-only DB checks whenever original UI passed.
+                                needs_db = tc is not None and (
+                                    (tc.get("execution_mode") or "ui") == "ui_db"
+                                    or bool(tc.get("db_checks"))
+                                )
+                                if needs_db and original_ui_outcome == "test_passed":
+                                    assert tc is not None
+                                    db_work_ev = {
+                                        "event": "swarm.agent_status",
+                                        "data": {
+                                            "agent": "db-verifier-1",
+                                            "role": "DB Verifier",
+                                            "model": "deterministic-sql",
+                                            "status": "working",
+                                            "detail": f"Verifying DB state for {tc['test_id']}",
+                                            "timestamp": _now_iso(),
+                                        },
+                                    }
+                                    events.append(db_work_ev)
+                                    yield _sse(db_work_ev["event"], db_work_ev["data"])
 
-                            await db.save_execution(
-                                run_id,
-                                {**data, "started_at": started_at.get(data["test_case_id"])},
-                            )
-                            executed += 1
-                        yield _sse(ev["event"], data)
+                                    post = await _evaluate_post_checks(
+                                        tc,
+                                        base_evidence=str(data.get("evidence_summary") or ""),
+                                        run=run,
+                                        body=body,
+                                        password=password,
+                                        resolved_dsn=resolved_dsn,
+                                        dsn_error=dsn_error,
+                                        cfg=cfg,
+                                        flow_context={**shared_ctx, **(data.get("captured_vars") or {})},
+                                    )
+                                    if api_failed:
+                                        combined_outcome = "bug_detected"
+                                        combined_failure_reason = None
+                                        combined_blocker = None
+                                    else:
+                                        combined_outcome = post["outcome"]
+                                        combined_failure_reason = post["failure_reason"]
+                                        combined_blocker = post["blocker_action_needed"]
+
+                                    data = {
+                                        **data,
+                                        "outcome": combined_outcome,
+                                        "failure_reason": combined_failure_reason,
+                                        "blocker_action_needed": combined_blocker,
+                                        "evidence_summary": post["evidence_summary"],
+                                        "db_check_results": post["db_check_results"],
+                                    }
+
+                                    db_msg_ev = {
+                                        "event": "swarm.message",
+                                        "data": {
+                                            "sender": "db-verifier-1",
+                                            "recipient": "signoff-author",
+                                            "kind": (
+                                                "result"
+                                                if post["outcome"] == "test_passed"
+                                                else "warning"
+                                            ),
+                                            "text": (
+                                                f"{tc['test_id']} post-UI DB checks -> "
+                                                f"{post['outcome']}: "
+                                                f"{post['evidence_summary'][:140]}"
+                                            ),
+                                            "timestamp": _now_iso(),
+                                        },
+                                    }
+                                    events.append(db_msg_ev)
+                                    yield _sse(db_msg_ev["event"], db_msg_ev["data"])
+
+                                    db_done_ev = {
+                                        "event": "swarm.agent_status",
+                                        "data": {
+                                            "agent": "db-verifier-1",
+                                            "role": "DB Verifier",
+                                            "model": "deterministic-sql",
+                                            "status": "done",
+                                            "detail": f"Verified {tc['test_id']} ({post['outcome']})",
+                                            "timestamp": _now_iso(),
+                                        },
+                                    }
+                                    events.append(db_done_ev)
+                                    yield _sse(db_done_ev["event"], db_done_ev["data"])
+
+                                await db.save_execution(
+                                    run_id,
+                                    {**data, "started_at": started_at.get(data["test_case_id"])},
+                                )
+                                executed += 1
+                                if is_sequential:
+                                    shared_ctx.update(data.get("captured_vars") or {})
+                                    if stop_early and data.get("outcome") != "test_passed":
+                                        halted_by_failure = True
+                            yield _sse(ev["event"], data)
 
             report: dict[str, Any] | None = None
             if executed > 0:

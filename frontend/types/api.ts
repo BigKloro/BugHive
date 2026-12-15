@@ -671,6 +671,7 @@ export interface BrowserCompletedData {
   db_check_results?: DbCheckResult[];
   api_logs?: ApiLogEntry[];
   api_check_results?: ApiCheckResult[];
+  captured_vars?: Record<string, string>;
 }
 
 export interface SiteMemoryNote {

@@ -57,8 +57,14 @@ def resolve_check_params(
     query: str = "",
 ) -> dict[str, Any]:
     """Resolve `{{key}}` tokens and auto-bind `:key` params using safe context keys only."""
+    from app.browser.guardrails import (
+        is_safe_capture_key,  # lazy: avoids config <-> browser import cycle
+    )
+
     safe_ctx: dict[str, str] = {
-        k: str(v) for k, v in (context or {}).items() if k in _SAFE_CONTEXT_KEYS and v is not None
+        k: str(v)
+        for k, v in (context or {}).items()
+        if (k in _SAFE_CONTEXT_KEYS or is_safe_capture_key(k)) and v is not None
     }
 
     def _replace_token(match: re.Match[str]) -> str:
