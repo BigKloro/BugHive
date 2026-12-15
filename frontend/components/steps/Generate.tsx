@@ -36,6 +36,7 @@ export default function Generate({ run, view, liveSince, stopped, error, onDismi
   const lastEnd = agents.map((a) => a.endedAt).filter((s): s is string => !!s).sort().at(-1);
   const elapsed = live ? now - liveSince : firstStart && lastEnd ? Date.parse(lastEnd) - Date.parse(firstStart) : 0;
   const finished = !live && run.test_cases.length > 0;
+  const importedDirectly = !live && !started && run.test_cases.length > 0 && run.swarm_events.length === 0;
   const state = live ? "Working" : stopped ? "Stopped" : finished ? "Finished" : started ? "Interrupted" : null;
   const pct = Math.round((doneCount / agents.length) * 100);
 
@@ -53,9 +54,11 @@ export default function Generate({ run, view, liveSince, stopped, error, onDismi
               ? "Continue unlocks when every agent finishes."
               : stopped
                 ? "Stopped. Go back to Scope to start again."
-                : finished
-                  ? `${run.test_cases.length} test cases ready.`
-                  : ""}
+                : importedDirectly
+                  ? `${run.test_cases.length} imported test case${run.test_cases.length === 1 ? "" : "s"} ready.`
+                  : finished
+                    ? `${run.test_cases.length} test cases ready.`
+                    : ""}
           </BarNote>
           {live && (
             <button type="button" className="ghost" onClick={onStop}>
@@ -74,7 +77,17 @@ export default function Generate({ run, view, liveSince, stopped, error, onDismi
         </>
       }
     >
-      {!state ? (
+      {importedDirectly ? (
+        <div className="banner info" role="status">
+          <Icon name="sheet" />
+          <div className="grid gap-1">
+            <b>Test cases were imported directly (AI generation skipped).</b>
+            <span>
+              {run.test_cases.length} test case{run.test_cases.length === 1 ? "" : "s"} ready for review and execution. You can still start AI generation from Step 1 (Scope) to replace them.
+            </span>
+          </div>
+        </div>
+      ) : !state ? (
         <div className="empty">
           <Icon name="clock" />
           <span>Nothing generated yet. Start from the Scope step.</span>

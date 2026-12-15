@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
 import anyio
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -43,7 +43,12 @@ from app.rag.corpus_gen import generate_demo_corpus
 from app.rag.ingest import ingest_corpus, ingest_custom_spec
 from app.rag.pdf_import import PdfExtractResult, PdfImportError, extract_prd_pdf
 from app.rag.retriever import HybridRetriever
-from app.rag.schemas import CustomSpecUploadRequest, SearchRequest, SearchResponse
+from app.rag.schemas import (
+    CustomSpecUploadRequest,
+    RequirementSpec,
+    SearchRequest,
+    SearchResponse,
+)
 from app.signoff.documents import (
     render_evidence_docx,
     render_evidence_pdf,
@@ -62,14 +67,26 @@ from app.signoff.google_sheets import (
     build_oauth_url,
     complete_oauth_callback,
     disconnect_google,
+    download_drive_spreadsheet,
     google_status,
+    list_drive_spreadsheets,
+    parse_google_drive_ref,
     upload_xlsx_as_google_sheet,
+)
+from app.signoff.import_sheet import (
+    ImportPreviewResult,
+    SheetImportError,
+    build_import_template_xlsx,
+    parse_spreadsheet,
 )
 
 _SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _BUSY_STATUSES = {"generating", "executing"}
 _GOOGLE_OAUTH_STATES: dict[str, float] = {}
 _OAUTH_STATE_TTL_SECONDS = 900.0
+_DRIVE_PREVIEW_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_DRIVE_CACHE_TTL_SECONDS = 300.0
+_DRIVE_CACHE_MAX_ENTRIES = 16
 
 BrowserAgentBuilder = Callable[[Path], PlaywrightBrowserAgent]
 
@@ -239,6 +256,19 @@ class EvidenceExportRequest(ExportMetaBody):
     screenshot_mode: Literal["all", "key"] = "all"
 
 
+class DriveImportPreviewRequest(BaseModel):
+    url_or_id: str = Field(..., min_length=4, max_length=2000)
+    sheet_name: str | None = None
+    column_mapping: dict[str, str | None] | None = None
+
+
+class ImportCommitRequest(BaseModel):
+    mode: Literal["replace", "append"] = "replace"
+    test_cases: list[TestCaseIn] = Field(..., min_length=1)
+    requirements: list[RequirementSpec] = Field(default_factory=list)
+    source_note: SpecNote | None = None
+
+
 # ---------------------------------------------------------------- helpers
 
 
@@ -306,6 +336,87 @@ def _prune_oauth_states() -> None:
     expired = [k for k, ts in _GOOGLE_OAUTH_STATES.items() if now - ts > _OAUTH_STATE_TTL_SECONDS]
     for k in expired:
         _GOOGLE_OAUTH_STATES.pop(k, None)
+
+
+def _prune_drive_cache() -> None:
+    now = time.monotonic()
+    expired = [
+        k for k, (ts, _) in _DRIVE_PREVIEW_CACHE.items() if now - ts > _DRIVE_CACHE_TTL_SECONDS
+    ]
+    for k in expired:
+        _DRIVE_PREVIEW_CACHE.pop(k, None)
+
+
+def _get_cached_drive_download(key: tuple[str, str]) -> dict[str, Any] | None:
+    _prune_drive_cache()
+    entry = _DRIVE_PREVIEW_CACHE.get(key)
+    return entry[1] if entry is not None else None
+
+
+def _put_cached_drive_download(key: tuple[str, str], payload: dict[str, Any]) -> None:
+    _prune_drive_cache()
+    if key not in _DRIVE_PREVIEW_CACHE and len(_DRIVE_PREVIEW_CACHE) >= _DRIVE_CACHE_MAX_ENTRIES:
+        oldest = min(_DRIVE_PREVIEW_CACHE, key=lambda k: _DRIVE_PREVIEW_CACHE[k][0])
+        _DRIVE_PREVIEW_CACHE.pop(oldest, None)
+    _DRIVE_PREVIEW_CACHE[key] = (time.monotonic(), payload)
+
+
+def _parse_column_mapping_json(raw: str | None) -> dict[str, str | None] | None:
+    if raw is None or not raw.strip():
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="Invalid column_mapping JSON.") from exc
+    if not isinstance(parsed, dict):
+        raise HTTPException(status_code=400, detail="column_mapping must be a JSON object.")
+    return {str(k): (str(v) if v is not None else None) for k, v in parsed.items()}
+
+
+async def _read_upload_bounded(file: UploadFile, max_bytes: int = 15 * 1024 * 1024) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(64 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        chunks.append(chunk)
+        if total > max_bytes:
+            break
+    return b"".join(chunks)
+
+
+def _dedup_requirements(reqs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for req in reqs:
+        req_id = str(req.get("req_id") or "").strip()
+        if not req_id or req_id in seen:
+            continue
+        seen.add(req_id)
+        out.append(req)
+    return out
+
+
+def _upsert_spec_note(
+    existing: list[dict[str, Any]],
+    note: SpecNote | None,
+) -> list[dict[str, Any]]:
+    notes = list(existing)
+    if note is None:
+        return notes
+    note_dict = note.model_dump(mode="json")
+    for idx, item in enumerate(notes):
+        if (
+            isinstance(item, dict)
+            and item.get("kind") == note_dict["kind"]
+            and item.get("label") == note_dict["label"]
+        ):
+            notes[idx] = note_dict
+            return notes
+    notes.append(note_dict)
+    return notes
 
 
 # ---------------------------------------------------------------- health & providers
@@ -378,13 +489,29 @@ def google_oauth_callback(
         complete_oauth_callback(code=code, state=state, expected_state=state)
     except GoogleSheetsError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    _DRIVE_PREVIEW_CACHE.clear()
     return RedirectResponse("http://localhost:3000/#/settings?google=connected", status_code=302)
 
 
 @app.post("/api/google/disconnect")
 def post_google_disconnect() -> dict[str, bool]:
     disconnect_google()
+    _DRIVE_PREVIEW_CACHE.clear()
     return {"disconnected": True}
+
+
+@app.get("/api/google/drive/files")
+async def get_google_drive_files(
+    q: str = "",
+    limit: int = 25,
+) -> dict[str, list[dict[str, Any]]]:
+    try:
+        files = await anyio.to_thread.run_sync(
+            lambda: list_drive_spreadsheets(query=q, limit=limit)
+        )
+    except GoogleSheetsError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return {"files": files}
 
 
 @app.get("/api/site-memory")
@@ -555,6 +682,8 @@ async def update_run(run_id: str, body: RunUpdate, db: DbDep) -> dict[str, Any]:
 async def delete_run(run_id: str, db: DbDep, artifacts_dir: ArtifactsDirDep) -> dict[str, bool]:
     if not await db.delete_run(run_id):
         raise HTTPException(status_code=404, detail="Run not found")
+    for key in [k for k in _DRIVE_PREVIEW_CACHE if k[0] == run_id]:
+        _DRIVE_PREVIEW_CACHE.pop(key, None)
     if _SAFE_RUN_ID_RE.match(run_id):
         shutil.rmtree(artifacts_dir / run_id, ignore_errors=True)
     return {"deleted": True}
@@ -622,6 +751,165 @@ async def regenerate_test_case(
         remaining = [e for e in run["executions"] if e["test_case_id"] != case_id]
         extra_fields["status"] = "completed" if remaining else "planned"
     await db.update_run_fields(run_id, **extra_fields)
+    return await _require_run(db, run_id)
+
+
+# ---------------------------------------------------------------- import test cases
+
+
+@app.get("/api/test-cases/import-template")
+def download_import_template() -> Response:
+    content = build_import_template_xlsx()
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": 'attachment; filename="bughive-test-cases-template.xlsx"'
+        },
+    )
+
+
+@app.post(
+    "/api/runs/{run_id}/test-cases/import/preview-file",
+    response_model=ImportPreviewResult,
+)
+async def preview_import_file(
+    run_id: str,
+    db: DbDep,
+    file: Annotated[UploadFile, File()],
+    sheet_name: Annotated[str | None, Form()] = None,
+    column_mapping: Annotated[str | None, Form()] = None,
+) -> ImportPreviewResult:
+    run = await _require_run(db, run_id)
+    parsed_mapping = _parse_column_mapping_json(column_mapping)
+    raw = await _read_upload_bounded(file)
+    filename = file.filename or "test-cases.xlsx"
+    selected_sheet = (sheet_name or "").strip() or None
+    try:
+        return await anyio.to_thread.run_sync(
+            lambda: parse_spreadsheet(
+                raw,
+                filename=filename,
+                default_persona=run["persona"],
+                sheet_name=selected_sheet,
+                column_mapping=parsed_mapping,
+            )
+        )
+    except SheetImportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@app.post(
+    "/api/runs/{run_id}/test-cases/import/preview-google-drive",
+    response_model=ImportPreviewResult,
+)
+async def preview_import_google_drive(
+    run_id: str,
+    body: DriveImportPreviewRequest,
+    db: DbDep,
+) -> ImportPreviewResult:
+    run = await _require_run(db, run_id)
+    try:
+        file_id, _kind, _gid = parse_google_drive_ref(body.url_or_id)
+    except GoogleSheetsError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    cache_key = (run_id, file_id)
+    dl = _get_cached_drive_download(cache_key)
+    if dl is None:
+        try:
+            dl = await anyio.to_thread.run_sync(
+                lambda: download_drive_spreadsheet(body.url_or_id)
+            )
+        except GoogleSheetsError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        _put_cached_drive_download(cache_key, dl)
+
+    selected_sheet = (body.sheet_name or "").strip() or None
+    try:
+        return await anyio.to_thread.run_sync(
+            lambda: parse_spreadsheet(
+                dl["bytes"],
+                filename=dl["filename"],
+                default_persona=run["persona"],
+                sheet_name=selected_sheet,
+                column_mapping=body.column_mapping,
+                source_type="google_drive",
+                source_url=dl["source_url"],
+                auth_mode=dl["auth_mode"],
+            )
+        )
+    except SheetImportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@app.post("/api/runs/{run_id}/test-cases/import/commit")
+async def commit_imported_test_cases(
+    run_id: str,
+    body: ImportCommitRequest,
+    db: DbDep,
+) -> dict[str, Any]:
+    run = await _require_run(db, run_id)
+    _require_idle(run)
+
+    used_ids: set[str] = (
+        {str(tc["test_id"]) for tc in run["test_cases"] if tc.get("test_id")}
+        if body.mode == "append"
+        else set()
+    )
+    new_cases: list[dict[str, Any]] = []
+    seq = 1
+    for tc in body.test_cases:
+        case = tc.model_dump()
+        case["id"] = None
+        raw_tid = (case.get("test_id") or "").strip()
+        if not raw_tid:
+            while f"TC-IMP-{seq:02d}" in used_ids:
+                seq += 1
+            tid = f"TC-IMP-{seq:02d}"
+            seq += 1
+        elif raw_tid in used_ids:
+            suffix = 2
+            while f"{raw_tid}-{suffix}" in used_ids:
+                suffix += 1
+            tid = f"{raw_tid}-{suffix}"
+        else:
+            tid = raw_tid
+        case["test_id"] = tid
+        used_ids.add(tid)
+        new_cases.append(case)
+
+    incoming_reqs = [r.model_dump(mode="json") for r in body.requirements]
+    updated_notes = _upsert_spec_note(run["spec_notes"], body.source_note)
+
+    if body.mode == "replace":
+        await db.clear_executions(run_id)
+        await db.replace_test_cases(run_id, new_cases)
+        update_fields: dict[str, Any] = {
+            "spec_notes": updated_notes,
+            "signoff": None,
+            "status": "planned",
+        }
+        if incoming_reqs:
+            update_fields["requirements"] = _dedup_requirements(incoming_reqs)
+        await db.update_run_fields(run_id, **update_fields)
+    else:
+        combined = [*run["test_cases"], *new_cases]
+        await db.replace_test_cases(run_id, combined)
+        merged_reqs = _dedup_requirements([*run["requirements"], *incoming_reqs])
+        update_fields = {
+            "requirements": merged_reqs,
+            "spec_notes": updated_notes,
+        }
+        if run["status"] == "draft":
+            update_fields["status"] = "planned"
+        elif run["status"] == "signed_off":
+            update_fields["signoff"] = None
+            update_fields["status"] = "completed" if run["executions"] else "planned"
+        elif run["signoff"] is not None:
+            update_fields["signoff"] = None
+        await db.update_run_fields(run_id, **update_fields)
+
     return await _require_run(db, run_id)
 
 
