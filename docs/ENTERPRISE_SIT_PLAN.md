@@ -87,7 +87,9 @@ Each milestone below is designed to ship independently as a small, verifiable PR
 
 ---
 
-### Milestone 2C — SPA Form Ergonomics (`type_text`, Typeahead, `upload_file`) & Staging Context
+### Milestone 2C — SPA Form Ergonomics (`type_text`, Typeahead, `upload_file`) & Staging Context (`COMPLETED`)
+
+> Shipped: `type_text` (`press_sequentially`, delay 35 ms) and `upload_file` (`set_input_files`) actions. File inputs are surfaced even when visually hidden. Per-run fixtures API (`GET/POST /api/runs/{id}/fixtures`, `DELETE /api/runs/{id}/fixtures/{name}`) with name sanitizing, traversal rejection, 10 MB / 20-file limits; stored under `artifacts/<run_id>/fixtures/` (deleted with the run) instead of `storage/fixtures/`. Only bare filenames reach the LLM. Opt-in `ignore_https_errors` and `full_page_screenshots`; viewport stays 1280×800. Tests: `backend/tests/test_spa_ergonomics.py`.
 **Problem:** Modern SPA/React apps frequently gate submit buttons on `keydown`/`input` events (breaking instant `locator.fill()`), rely on async typeahead/autocomplete boxes, use custom date pickers, require Excel/CSV file uploads, and run on staging servers with self-signed TLS certificates.
 
 **Scope:**

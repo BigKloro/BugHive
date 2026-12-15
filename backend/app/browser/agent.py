@@ -131,6 +131,22 @@ def is_readonly_request_allowed(method: str, url: str) -> bool:
     return bool(_READONLY_AUTH_PATH_RE.search(parsed.path or ""))
 
 
+def list_fixture_names(fixtures_dir: str | None) -> list[str]:
+    if not fixtures_dir or not Path(fixtures_dir).is_dir():
+        return []
+    return sorted(p.name for p in Path(fixtures_dir).iterdir() if p.is_file())[:30]
+
+
+def resolve_fixture_path(fixtures_dir: str | None, name: str) -> Path | None:
+    """Map a bare fixture filename to a staged file; rejects any path or traversal."""
+    name = (name or "").strip()
+    if not fixtures_dir or not name or name in {".", ".."} or "/" in name or "\\" in name:
+        return None
+    base = Path(fixtures_dir).resolve()
+    cand = (base / name).resolve()
+    return cand if cand.parent == base and cand.is_file() else None
+
+
 def _role_key(role: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", (role or "").lower())
 
@@ -161,6 +177,8 @@ GOAL-DRIVEN ADAPTIVE EXECUTION (flexibility on the PATH):
 - Adapt autonomously when live UI wording differs from test wording (renamed/localized buttons, relocated menus, modal/cookie banners, pre-filled defaults). Use `clear` to wipe blocking defaults.
 - Multi-field forms: prefer `action="fill_form"` with `fields=[{"element_id": ..., "text_value": ...}, ...]` to fill multiple fields in a single step!
 - Disabled / read-only controls: visible `disabled` or `readonly` elements appear in Interactive Elements. NEVER try to click/fill a `disabled` control; check if prerequisite fields are needed or if `disabled` itself satisfies a validation/read-only assertion.
+- Keystroke-gated inputs: if `fill` leaves a submit button disabled or an autocomplete/typeahead box shows no suggestions, use `action="type_text"` (types key by key), then `wait` and pick the suggestion.
+- File uploads: use `action="upload_file"` on the `type=file` input with `text_value` set to one of the listed Upload Fixtures filenames (never a path).
 - Loading / SPA delays: if `Loading Indicators` are shown or a transition is pending, use `action="wait"` (text_value in ms, e.g. "1500"). Use `press_key` ("Tab" or "Enter") for blur-triggered validations or keyboard submits, and `dblclick` for table rows that open on double-click.
 - Record `deviation_note` whenever you observe material UI drift from the test wording (e.g., button labeled differently, disabled button instead of inline error text, unexpected HTTP 4xx/5xx side effect) so QA/BA reviewers see the caveat.
 - Switching accounts mid-test (e.g., maker then approver): log out via the app's own logout control, or emit `action="reset_session"` (clears cookies/storage and reopens the start URL), then log in as the other role.
@@ -171,7 +189,7 @@ STRICT ORACLE & TRIAGE (zero rationalization on the VERDICT):
 - `outcome="test_passed"`: Emit ONLY when `Expected Observable Assertion` is directly confirmed by the live DOM, disabled/readonly state, or Recent Network Events.
 - `outcome="bug_detected"`: Judge STRICTLY against `Expected Observable Assertion`. NEVER override `Expected Observable Assertion` with outside "common sense" (e.g., if the assertion literally expects `'Welcome, qa_tester!'` after entering `'wrong_pwd'`, and the page shows `'Invalid username/password'`, that assertion did NOT occur -> emit `bug_detected`). Cite factual DOM text, URL, image src, totals, network status, or console errors.
 - `outcome="agent_blocked"`: Emit ONLY when an environment outage, missing test data/account, or blocked navigation prevents executing the test scenario itself; set `blocker_action_needed` to the exact human fix needed.
-- While still executing steps, emit `action` in {"navigate", "click", "dblclick", "fill", "fill_form", "clear", "select", "press_key", "wait", "scroll", "go_back", "reset_session"} with `outcome="in_progress"`.
+- While still executing steps, emit `action` in {"navigate", "click", "dblclick", "fill", "type_text", "upload_file", "fill_form", "clear", "select", "press_key", "wait", "scroll", "go_back", "reset_session"} with `outcome="in_progress"`.
 """
 
 
@@ -297,6 +315,13 @@ class PlaywrightBrowserAgent:
                 "'__TEST_PASSWORD__' is the default login above)"
             )
 
+        fixture_names = list_fixture_names(request.fixtures_dir)
+        if fixture_names:
+            cred_hint += (
+                f"\nUpload Fixtures: {', '.join(fixture_names)} "
+                "(use action='upload_file' on a file input with text_value=<one of these filenames>)"
+            )
+
         site_mem_block = ""
         if request.site_memory_notes:
             notes_lines = "\n".join(f"  - {n}" for n in request.site_memory_notes[:8])
@@ -346,13 +371,15 @@ class PlaywrightBrowserAgent:
         page: Page,
         run_dir: Path,
         filename: str,
-        save_screenshots: bool,
+        request: BrowserRunRequest,
         bbox: dict[str, float] | None = None,
     ) -> str | None:
-        if not save_screenshots:
+        if not request.save_screenshots:
             return None
         try:
-            return await capture_annotated_screenshot(page, run_dir / filename, bbox=bbox)
+            return await capture_annotated_screenshot(
+                page, run_dir / filename, bbox=bbox, full_page=request.full_page_screenshots
+            )
         except (PlaywrightError, OSError):
             return None
 
@@ -439,6 +466,7 @@ class PlaywrightBrowserAgent:
             context = await browser.new_context(
                 viewport={"width": 1280, "height": 800},
                 accept_downloads=False,
+                ignore_https_errors=request.ignore_https_errors,  # opt-in for self-signed staging/UAT certs
             )
 
             async def _enforce_host_route(route: Route) -> None:
@@ -587,7 +615,7 @@ class PlaywrightBrowserAgent:
                         step_t0 = time.perf_counter()
 
                         if not validate_allowed_url(page.url, allowed_hosts):
-                            shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                            shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                             final_screenshot_path = shot or final_screenshot_path
                             rec = StepRecord(
                                 step=step,
@@ -626,7 +654,7 @@ class PlaywrightBrowserAgent:
                                 unexpected_logouts += 1
                                 if unexpected_logouts >= 2:
                                     shot = await self._safe_screenshot(
-                                        page, run_dir, f"step_{step:02d}.webp", request.save_screenshots
+                                        page, run_dir, f"step_{step:02d}.webp", request
                                     )
                                     final_screenshot_path = shot or final_screenshot_path
                                     final_outcome = "agent_blocked"
@@ -659,7 +687,7 @@ class PlaywrightBrowserAgent:
                                 login_elapsed_ms=login_elapsed_ms,
                             )
                         except Exception as exc:  # noqa: BLE001
-                            shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                            shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                             final_screenshot_path = shot or final_screenshot_path
                             final_outcome = "agent_blocked"
                             failure_reason = "llm_error"
@@ -674,7 +702,7 @@ class PlaywrightBrowserAgent:
                         target_label = format_element_label(target_el) if target_el else None
 
                         if decision.action == "finish":
-                            shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                            shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                             final_screenshot_path = shot or final_screenshot_path
                             if decision.outcome == "in_progress":
                                 final_outcome = "agent_blocked"
@@ -718,7 +746,7 @@ class PlaywrightBrowserAgent:
                         if decision.action == "navigate":
                             nav_target = urljoin(start_url, (decision.text_value or "").strip())
                             if not validate_allowed_url(nav_target, allowed_hosts):
-                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                                 final_screenshot_path = shot or final_screenshot_path
                                 rec = StepRecord(
                                     step=step,
@@ -740,7 +768,7 @@ class PlaywrightBrowserAgent:
 
                         if decision.action == "fill_form":
                             if not decision.fields:
-                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                                 final_screenshot_path = shot or final_screenshot_path
                                 msg = "fill_form requires a non-empty 'fields' list."
                                 last_warning = msg
@@ -764,7 +792,7 @@ class PlaywrightBrowserAgent:
                             missing_ids = [f.element_id for f in decision.fields if f.element_id not in elements_by_id]
                             if missing_ids:
                                 consecutive_selector_errors += 1
-                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                                 final_screenshot_path = shot or final_screenshot_path
                                 msg = f"Element ID(s) {missing_ids} not found in current snapshot."
                                 last_warning = msg
@@ -791,7 +819,7 @@ class PlaywrightBrowserAgent:
                                 continue
 
                             if not check_fill_form_safety(decision.fields, elements_by_id):
-                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                                 final_screenshot_path = shot or final_screenshot_path
                                 rec = StepRecord(
                                     step=step,
@@ -819,7 +847,7 @@ class PlaywrightBrowserAgent:
                                 if elements_by_id[f.element_id].disabled
                             ]
                             if disabled_batch:
-                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                                 final_screenshot_path = shot or final_screenshot_path
                                 msg = f"Cannot fill disabled element(s): {', '.join(disabled_batch)}."
                                 last_warning = msg
@@ -853,7 +881,7 @@ class PlaywrightBrowserAgent:
                                 batch_plans.append((f_el, actual_v, masked_v))
 
                             if sentinel_err:
-                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                                 final_screenshot_path = shot or final_screenshot_path
                                 last_warning = sentinel_err
                                 rec = StepRecord(
@@ -877,7 +905,7 @@ class PlaywrightBrowserAgent:
                         else:
                             if not check_payment_safety(decision.action, decision.text_value, target_el):
                                 shot = await self._safe_screenshot(
-                                    page, run_dir, f"step_{step:02d}.webp", request.save_screenshots,
+                                    page, run_dir, f"step_{step:02d}.webp", request,
                                     bbox=target_el.bbox if target_el else None,
                                 )
                                 final_screenshot_path = shot or final_screenshot_path
@@ -903,13 +931,13 @@ class PlaywrightBrowserAgent:
 
                             actual_fill_val = decision.text_value or ""
                             masked_val = mask_sensitive_text(actual_fill_val, secrets=secrets)
-                            if decision.action == "fill" and target_el is not None:
+                            if decision.action in {"fill", "type_text"} and target_el is not None:
                                 actual_fill_val, masked_val, sentinel_warn = self._resolve_fill_value(
                                     actual_fill_val, target_el, runtime_password, role_passwords
                                 )
                                 if sentinel_warn:
                                     shot = await self._safe_screenshot(
-                                        page, run_dir, f"step_{step:02d}.webp", request.save_screenshots,
+                                        page, run_dir, f"step_{step:02d}.webp", request,
                                         bbox=target_el.bbox,
                                     )
                                     final_screenshot_path = shot or final_screenshot_path
@@ -944,7 +972,7 @@ class PlaywrightBrowserAgent:
                             last_warning = step_warning
                         elif loop_status == "abort":
                             shot = await self._safe_screenshot(
-                                page, run_dir, f"step_{step:02d}.webp", request.save_screenshots,
+                                page, run_dir, f"step_{step:02d}.webp", request,
                                 bbox=target_el.bbox if target_el else None,
                             )
                             final_screenshot_path = shot or final_screenshot_path
@@ -968,9 +996,9 @@ class PlaywrightBrowserAgent:
                         else:
                             last_warning = None
 
-                        if decision.action in {"click", "dblclick", "fill", "clear", "select"} and target_el is None:
+                        if decision.action in {"click", "dblclick", "fill", "type_text", "upload_file", "clear", "select"} and target_el is None:
                             consecutive_selector_errors += 1
-                            shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                            shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                             final_screenshot_path = shot or final_screenshot_path
                             msg = f"Element ID {decision.element_id} not found in current snapshot."
                             last_warning = msg
@@ -996,9 +1024,9 @@ class PlaywrightBrowserAgent:
                                 break
                             continue
 
-                        if decision.action in {"click", "dblclick", "fill", "clear", "select"} and target_el is not None and target_el.disabled:
+                        if decision.action in {"click", "dblclick", "fill", "type_text", "upload_file", "clear", "select"} and target_el is not None and target_el.disabled:
                             shot = await self._safe_screenshot(
-                                page, run_dir, f"step_{step:02d}.webp", request.save_screenshots,
+                                page, run_dir, f"step_{step:02d}.webp", request,
                                 bbox=target_el.bbox,
                             )
                             final_screenshot_path = shot or final_screenshot_path
@@ -1029,7 +1057,7 @@ class PlaywrightBrowserAgent:
                         try:
                             if decision.action == "click" and target_el is not None:
                                 shot = await self._safe_screenshot(
-                                    page, run_dir, f"step_{step:02d}.webp", request.save_screenshots,
+                                    page, run_dir, f"step_{step:02d}.webp", request,
                                     bbox=target_el.bbox,
                                 )
                                 locator = page.locator(f'[data-qa-agent-id="{target_el.element_id}"]').first
@@ -1055,7 +1083,7 @@ class PlaywrightBrowserAgent:
 
                             elif decision.action == "dblclick" and target_el is not None:
                                 shot = await self._safe_screenshot(
-                                    page, run_dir, f"step_{step:02d}.webp", request.save_screenshots,
+                                    page, run_dir, f"step_{step:02d}.webp", request,
                                     bbox=target_el.bbox,
                                 )
                                 locator = page.locator(f'[data-qa-agent-id="{target_el.element_id}"]').first
@@ -1069,10 +1097,35 @@ class PlaywrightBrowserAgent:
                                 await locator.fill(actual_fill_val, timeout=self.action_timeout_ms)
                                 await page.wait_for_timeout(80)
                                 shot = await self._safe_screenshot(
-                                    page, run_dir, f"step_{step:02d}.webp", request.save_screenshots,
+                                    page, run_dir, f"step_{step:02d}.webp", request,
                                     bbox=target_el.bbox,
                                 )
                                 target_label = f"{target_label} value='{masked_val}'"
+
+                            elif decision.action == "type_text" and target_el is not None:
+                                locator = page.locator(f'[data-qa-agent-id="{target_el.element_id}"]').first
+                                await locator.scroll_into_view_if_needed(timeout=self.action_timeout_ms)
+                                await locator.fill("", timeout=self.action_timeout_ms)
+                                await locator.press_sequentially(
+                                    actual_fill_val, delay=35, timeout=max(self.action_timeout_ms, 60 * len(actual_fill_val))
+                                )
+                                await self._wait_for_ui_settle(page, timeout_ms=800)
+                                shot = await self._safe_screenshot(
+                                    page, run_dir, f"step_{step:02d}.webp", request, bbox=target_el.bbox
+                                )
+                                target_label = f"{target_label} <- typed '{masked_val}'"
+
+                            elif decision.action == "upload_file" and target_el is not None:
+                                fixture = resolve_fixture_path(request.fixtures_dir, actual_fill_val)
+                                if fixture is None:
+                                    raise PlaywrightError(
+                                        f"Unknown upload fixture '{masked_val}'. Use one of the listed Upload Fixtures filenames."
+                                    )
+                                locator = page.locator(f'[data-qa-agent-id="{target_el.element_id}"]').first
+                                await locator.set_input_files(str(fixture), timeout=self.action_timeout_ms)
+                                await self._wait_for_ui_settle(page, timeout_ms=800)
+                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
+                                target_label = f"{target_label} <- file '{fixture.name}'"
 
                             elif decision.action == "fill_form":
                                 filled_labels: list[str] = []
@@ -1087,7 +1140,7 @@ class PlaywrightBrowserAgent:
                                     with contextlib.suppress(PlaywrightError):
                                         await last_loc.evaluate("el => el.blur()")
                                 await page.wait_for_timeout(120)
-                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                                 target_label = "fill_form(" + ", ".join(filled_labels) + ")"
 
                             elif decision.action == "clear" and target_el is not None:
@@ -1098,7 +1151,7 @@ class PlaywrightBrowserAgent:
                                     await locator.evaluate("el => el.blur()")
                                 await page.wait_for_timeout(80)
                                 shot = await self._safe_screenshot(
-                                    page, run_dir, f"step_{step:02d}.webp", request.save_screenshots,
+                                    page, run_dir, f"step_{step:02d}.webp", request,
                                     bbox=target_el.bbox,
                                 )
                                 target_label = f"{target_label} (cleared)"
@@ -1113,7 +1166,7 @@ class PlaywrightBrowserAgent:
                                     await locator.select_option(label=val, timeout=self.action_timeout_ms)
                                 await page.wait_for_timeout(150)
                                 shot = await self._safe_screenshot(
-                                    page, run_dir, f"step_{step:02d}.webp", request.save_screenshots,
+                                    page, run_dir, f"step_{step:02d}.webp", request,
                                     bbox=target_el.bbox,
                                 )
                                 target_label = f"{target_label} option='{val}'"
@@ -1134,7 +1187,7 @@ class PlaywrightBrowserAgent:
                                 else:
                                     await page.wait_for_timeout(120)
                                 shot = await self._safe_screenshot(
-                                    page, run_dir, f"step_{step:02d}.webp", request.save_screenshots,
+                                    page, run_dir, f"step_{step:02d}.webp", request,
                                     bbox=target_el.bbox if target_el else None,
                                 )
                                 target_label = f"key({key})" + (f" on {target_label}" if target_label else "")
@@ -1146,21 +1199,21 @@ class PlaywrightBrowserAgent:
                                     wait_ms = 2000
                                 wait_ms = max(200, min(wait_ms, 5000))
                                 await page.wait_for_timeout(wait_ms)
-                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                                 target_label = f"wait({wait_ms}ms)"
 
                             elif decision.action == "navigate":
                                 nav_url = urljoin(start_url, (decision.text_value or "").strip())
                                 await page.goto(nav_url, wait_until="domcontentloaded", timeout=15000)
                                 await self._wait_for_ui_settle(page, timeout_ms=1200)
-                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                                 target_label = nav_url
 
                             elif decision.action == "scroll":
                                 delta = -500 if (decision.text_value or "").lower() == "up" else 500
                                 await page.mouse.wheel(0, delta)
                                 await page.wait_for_timeout(120)
-                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                                 target_label = f"scroll({decision.text_value or 'down'})"
 
                             elif decision.action == "reset_session":
@@ -1169,18 +1222,18 @@ class PlaywrightBrowserAgent:
                                     await page.evaluate("() => { localStorage.clear(); sessionStorage.clear(); }")
                                 await page.goto(start_url, wait_until="domcontentloaded", timeout=self.action_timeout_ms)
                                 await self._wait_for_ui_settle(page, timeout_ms=1000)
-                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                                 target_label = "session.reset"
 
                             elif decision.action == "go_back":
                                 await page.go_back(wait_until="domcontentloaded", timeout=self.action_timeout_ms)
                                 await self._wait_for_ui_settle(page, timeout_ms=1000)
-                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                                shot = await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                                 target_label = "browser.back"
 
                         except PlaywrightTimeoutError as exc:
                             consecutive_action_errors += 1
-                            shot = shot or await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                            shot = shot or await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                             final_screenshot_path = shot or final_screenshot_path
                             diag = (
                                 f"Action '{decision.action}' timed out on {target_label} (attempt {consecutive_action_errors}/3); "
@@ -1211,7 +1264,7 @@ class PlaywrightBrowserAgent:
                             continue
                         except PlaywrightError as exc:
                             consecutive_action_errors += 1
-                            shot = shot or await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request.save_screenshots)
+                            shot = shot or await self._safe_screenshot(page, run_dir, f"step_{step:02d}.webp", request)
                             final_screenshot_path = shot or final_screenshot_path
                             diag = (
                                 f"Playwright error on '{decision.action}' (attempt {consecutive_action_errors}/3); "

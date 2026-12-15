@@ -13,6 +13,8 @@ ActionType = Literal[
     "click",
     "dblclick",
     "fill",
+    "type_text",
+    "upload_file",
     "fill_form",
     "clear",
     "select",
@@ -155,6 +157,10 @@ class BrowserRunRequest(BaseModel):
     max_steps: int = Field(default=15, ge=1, le=40)
     headless: bool = True
     readonly_mode: bool = False
+    ignore_https_errors: bool = False
+    full_page_screenshots: bool = False
+    # Host path of staged upload fixtures; only bare filenames ever reach the LLM.
+    fixtures_dir: str | None = Field(default=None, exclude=True)
     save_screenshots: bool = True
     worker_name: str = "browser-runner-1"
     model_pairing: ModelPairingConfig = Field(default_factory=ModelPairingConfig)
@@ -173,6 +179,9 @@ class BrowserRunRequest(BaseModel):
         extra_allowed_hosts: list[str] | None = None,
         headless: bool = True,
         readonly_mode: bool = False,
+        ignore_https_errors: bool = False,
+        full_page_screenshots: bool = False,
+        fixtures_dir: str | None = None,
         max_steps: int = 15,
         worker_name: str = "browser-runner-1",
         model_pairing: ModelPairingConfig | None = None,
@@ -193,6 +202,9 @@ class BrowserRunRequest(BaseModel):
             max_steps=max(1, min(max_steps, 40)),
             headless=headless,
             readonly_mode=readonly_mode,
+            ignore_https_errors=ignore_https_errors,
+            full_page_screenshots=full_page_screenshots,
+            fixtures_dir=fixtures_dir,
             worker_name=worker_name,
             model_pairing=model_pairing or ModelPairingConfig(),
             login_username=login_username,

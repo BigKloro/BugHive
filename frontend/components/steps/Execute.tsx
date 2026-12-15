@@ -11,6 +11,7 @@ import type {
   DbConnectionTestResult,
   DbProfilePublic,
   ExecuteRequest,
+  FixtureInfo,
   FlowAnalysisResult,
   FlowEstimate,
   Run,
@@ -644,6 +645,32 @@ export default function Execute({
   const agy = run.model_pairing.provider === "agy";
   const [picked, setPicked] = useState<"1" | "2" | "3">("2");
   const concurrency = agy ? "1" : picked;
+  const [ignoreHttps, setIgnoreHttps] = useState(false);
+  const [fullPageShots, setFullPageShots] = useState(false);
+  const [fixtures, setFixtures] = useState<FixtureInfo[]>([]);
+  const [fixtureError, setFixtureError] = useState<string | null>(null);
+  const [fixtureBusy, setFixtureBusy] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    api
+      .listFixtures(run.id)
+      .then((list) => alive && setFixtures(list))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [run.id]);
+  const fixtureAction = async (fn: () => Promise<FixtureInfo[]>) => {
+    setFixtureBusy(true);
+    setFixtureError(null);
+    try {
+      setFixtures(await fn());
+    } catch (e) {
+      setFixtureError(errorMessage(e));
+    } finally {
+      setFixtureBusy(false);
+    }
+  };
   const [stepBudget, setStepBudget] = useState<(typeof STEP_BUDGETS)[number]>("15");
   const maxSteps = Number(stepBudget);
   const [headless, setHeadless] = useState(true);
@@ -1036,6 +1063,8 @@ export default function Execute({
       headless,
       readonly_mode: readonlyMode,
       max_steps: maxSteps,
+      ignore_https_errors: ignoreHttps,
+      full_page_screenshots: fullPageShots,
     };
     if (username.trim()) req.login_username = username.trim();
     if (password) req.login_password = password;
@@ -1569,6 +1598,65 @@ export default function Execute({
         </div>
         <Switch label="Read-only mode" checked={readonlyMode} onChange={setReadonlyMode} />
       </div>
+      <div className="row">
+        <div>
+          <span className="t">Ignore HTTPS certificate errors</span>
+          <span className="d">Only for internal staging/UAT servers with self-signed certificates.</span>
+        </div>
+        <Switch label="Ignore HTTPS certificate errors" checked={ignoreHttps} onChange={setIgnoreHttps} />
+      </div>
+      <div className="row">
+        <div>
+          <span className="t">Full-page screenshots</span>
+          <span className="d">Capture the whole scrollable page in evidence (larger files).</span>
+        </div>
+        <Switch label="Full-page screenshots" checked={fullPageShots} onChange={setFullPageShots} />
+      </div>
+      <details className="py-2" open={fixtures.length > 0 || undefined}>
+        <summary className="flex min-h-9 cursor-pointer items-center font-medium text-acc">
+          Upload fixtures ({fixtures.length})
+        </summary>
+        <p className="d mt-1 text-[13px] text-mute">
+          Files the agent may attach with file inputs (max 10 MB each, 20 per run). The model only sees file names.
+        </p>
+        {fixtures.length > 0 && (
+          <ul className="mt-2 grid gap-1">
+            {fixtures.map((f) => (
+              <li key={f.name} className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-[13.5px]">
+                <span className="mono min-w-0 break-all">
+                  {f.name} <span className="text-mute">· {Math.max(1, Math.round(f.size / 1024))} KB</span>
+                </span>
+                <button
+                  type="button"
+                  className="ghost sm"
+                  disabled={fixtureBusy}
+                  aria-label={`Remove fixture ${f.name}`}
+                  onClick={() => void fixtureAction(() => api.deleteFixture(run.id, f.name))}
+                >
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <label className="mt-2 flex flex-wrap items-center gap-2 text-[13.5px]">
+          <span className="sr">Add upload fixture</span>
+          <input
+            type="file"
+            disabled={fixtureBusy}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) void fixtureAction(() => api.uploadFixture(run.id, file));
+            }}
+          />
+        </label>
+        {fixtureError && (
+          <p className="mt-1 text-[13px] text-bad" role="alert">
+            {fixtureError}
+          </p>
+        )}
+      </details>
       {run.preset === "custom" && (
         <>
           <div className="row">
