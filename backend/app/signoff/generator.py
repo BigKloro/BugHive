@@ -53,9 +53,13 @@ def _latest_executions(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def _repro_steps(tc: dict[str, Any], ex: dict[str, Any], target_url: str) -> list[str]:
     steps: list[str] = []
     trajectory = ex.get("trajectory", [])
-    is_db_only = (tc.get("execution_mode") or "ui") == "db_only"
+    mode = tc.get("execution_mode") or "ui"
+    is_db_only = mode in {"db_only", "api_only"}
     if is_db_only and not trajectory:
-        steps.append("Execute read-only database verification check(s).")
+        steps.append(
+            "Send the configured API request(s)." if mode == "api_only"
+            else "Execute read-only database verification check(s)."
+        )
     elif not trajectory or trajectory[0].get("action") != "navigate":
         steps.append(f"Open {target_url}")
     if tc.get("preconditions"):

@@ -18,7 +18,7 @@ MAX_API_LOGS = 50
 MAX_EXCERPT_CHARS = 4096
 
 ApiMethodFilter = Literal["ANY", "GET", "POST", "PUT", "PATCH", "DELETE"]
-ApiJsonOperator = Literal["equals", "contains", "exists", "not_null"]
+ApiJsonOperator = Literal["equals", "contains", "exists", "not_exists", "not_null"]
 
 _TRUNCATION_SUFFIX = "... [truncated]"
 
@@ -105,6 +105,10 @@ class ApiCheckSpec(BaseModel):
     json_path: str | None = Field(default=None, max_length=200)
     operator: ApiJsonOperator = "equals"
     expected_value: str | None = None
+    # Request fields, used only by execution_mode="api_only" (the check is sent, not just observed).
+    headers: dict[str, str] = Field(default_factory=dict)
+    query_params: dict[str, str] = Field(default_factory=dict)
+    json_body: Any = None
 
 
 class ApiCheckResult(BaseModel):
@@ -447,7 +451,7 @@ def _build_expected_summary(spec: ApiCheckSpec) -> str:
         parts.append("status 2xx/3xx")
 
     if json_path:
-        if spec.operator in ("exists", "not_null"):
+        if spec.operator in ("exists", "not_exists", "not_null"):
             parts.append(f"{json_path} {spec.operator}")
         else:
             exp_val = "" if spec.expected_value is None else spec.expected_value
@@ -485,6 +489,8 @@ def _evaluate_single_log(
         return (False, f"{base}; Response body is not valid JSON", "Response body is not valid JSON")
 
     found, val = extract_json_path(parsed, json_path)
+    if spec.operator == "not_exists":
+        return (status_ok and not found, f"{base}, {json_path} {'present' if found else 'absent'}", None)
     if not found:
         return (False, f"{base}; JSON path '{json_path}' not found", None)
 

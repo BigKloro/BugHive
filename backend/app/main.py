@@ -31,9 +31,10 @@ from app.agents.flow_analyzer import (
 from app.agents.graph import stream_test_generation
 from app.agents.nodes import regenerate_single_test_case
 from app.agents.schemas import Severity, SpecNote
+from app.api_verify import run_api_checks
 from app.browser.agent import PlaywrightBrowserAgent, stream_parallel_suite
 from app.browser.api_logs import ApiCheckSpec, evaluate_api_checks
-from app.browser.guardrails import origin_for_url
+from app.browser.guardrails import allowed_hosts_for_url, origin_for_url
 from app.browser.playbook import SitePlaybook
 from app.browser.schemas import BrowserRunRequest, BrowserRunResult, RoleCredential
 from app.core.cli_llm import create_cli_model
@@ -262,6 +263,14 @@ class TestCaseIn(BaseModel):
                 chk.query = validate_readonly_sql(chk.query)
             except DbGuardrailError as exc:
                 raise ValueError(f"Unsafe SQL in DB check '{chk.label}': {exc}") from exc
+        if self.execution_mode == "api_only":
+            if not self.api_checks:
+                raise ValueError("At least 1 API check is required when execution_mode is 'api_only'.")
+            for api_chk in self.api_checks:
+                if api_chk.method == "ANY" or "*" in api_chk.path_pattern:
+                    raise ValueError(
+                        f"API check '{api_chk.label}' needs a concrete method and path for api_only."
+                    )
         for api_chk in self.api_checks:
             if not api_chk.id.strip():
                 api_chk.id = f"apic_{uuid.uuid4().hex[:8]}"
@@ -312,6 +321,7 @@ class ExecuteRequest(BaseModel):
     role_credentials: list[RoleCredentialIn] = Field(default_factory=list, max_length=10)
     db_profile: str | None = None
     db_dsn: SecretStr | None = None
+    api_token: SecretStr | None = None  # fills {{api_token}} in api_only checks; runtime-only
 
 
 class IngestRequest(BaseModel):
@@ -653,6 +663,47 @@ async def _evaluate_post_checks(
         ),
         "db_check_results": serialized,
     }
+
+
+async def _evaluate_api_only(
+    tc: dict[str, Any], *, run: dict[str, Any], body: ExecuteRequest, password: str | None
+) -> dict[str, Any]:
+    """Send a case's API checks as real requests (no browser) and map them to execution fields."""
+    try:
+        checks = [ApiCheckSpec.model_validate(c) for c in (tc.get("api_checks") or [])]
+    except Exception as exc:  # noqa: BLE001
+        checks, invalid = [], f"Invalid API check specification: {exc}"
+    else:
+        invalid = "" if checks else "No API checks configured for this test case."
+    if invalid:
+        return {"outcome": "agent_blocked", "failure_reason": "api_request_error",
+                "blocker_action_needed": invalid, "evidence_summary": invalid,
+                "api_logs": [], "api_check_results": []}
+    logs, results, blocker = await run_api_checks(
+        checks,
+        base_url=run["target_url"],
+        allowed_hosts=allowed_hosts_for_url(run["target_url"], run["extra_allowed_hosts"]),
+        readonly=body.readonly_mode,
+        verify_tls=not body.ignore_https_errors,
+        placeholders={
+            "api_token": body.api_token.get_secret_value() if body.api_token else "",
+            "username": body.login_username or "",
+            "password": password or "",
+        },
+    )
+    out = {"api_logs": [lg.model_dump(mode="json") for lg in logs],
+           "api_check_results": [r.model_dump(mode="json") for r in results]}
+    failed = [r for r in results if not r.passed]
+    notes = "; ".join(f"API check failed: {r.label} — {r.actual_summary}" for r in failed)
+    if blocker:
+        first_err = next(r.error for r in results if r.error)
+        return {**out, "outcome": "agent_blocked", "failure_reason": blocker,
+                "blocker_action_needed": first_err, "evidence_summary": notes}
+    if failed:
+        return {**out, "outcome": "bug_detected", "failure_reason": None,
+                "blocker_action_needed": None, "evidence_summary": notes}
+    return {**out, "outcome": "test_passed", "failure_reason": None, "blocker_action_needed": None,
+            "evidence_summary": f"API checks passed ({len(results)}/{len(results)})."}
 
 
 # ---------------------------------------------------------------- health & providers
@@ -1372,8 +1423,9 @@ async def execute_test_cases(
     is_sequential = body.execution_order == "sequential"
     stop_early = is_sequential and body.stop_on_failure
 
-    db_only_cases = [tc for tc in selected if (tc.get("execution_mode") or "ui") == "db_only"]
-    ui_cases = [tc for tc in selected if (tc.get("execution_mode") or "ui") != "db_only"]
+    # Non-browser cases (DB-only, API-only) run first, deterministically, without an LLM.
+    db_only_cases = [tc for tc in selected if (tc.get("execution_mode") or "ui") in {"db_only", "api_only"}]
+    ui_cases = [tc for tc in selected if (tc.get("execution_mode") or "ui") not in {"db_only", "api_only"}]
     tc_by_id = {str(tc["id"]): tc for tc in selected}
 
     fixtures_dir = _fixtures_dir(artifacts_dir, run_id)
@@ -1434,15 +1486,20 @@ async def execute_test_cases(
                 started_iso = _now_iso()
                 started_at[tc_id] = started_iso
                 t0 = time.perf_counter()
+                is_api = (tc.get("execution_mode") or "ui") == "api_only"
+                worker = "api-verifier-1" if is_api else "db-verifier-1"
+                v_role = "API Verifier" if is_api else "DB Verifier"
+                v_model = "deterministic-http" if is_api else "deterministic-sql"
+                v_kind = "API" if is_api else "DB"
 
                 db_work_ev = {
                     "event": "swarm.agent_status",
                     "data": {
-                        "agent": "db-verifier-1",
-                        "role": "DB Verifier",
-                        "model": "deterministic-sql",
+                        "agent": worker,
+                        "role": v_role,
+                        "model": v_model,
                         "status": "working",
-                        "detail": f"Running {test_id}: {tc.get('title') or 'DB verification'}",
+                        "detail": f"Running {test_id}: {tc.get('title') or v_kind + ' verification'}",
                         "timestamp": started_iso,
                     },
                 }
@@ -1455,7 +1512,7 @@ async def execute_test_cases(
                         "run_id": db_exec_run_id,
                         "test_case_id": tc_id,
                         "test_id": test_id,
-                        "worker_name": "db-verifier-1",
+                        "worker_name": worker,
                         "persona": persona,
                         "start_url": run["target_url"],
                         "allowed_hosts": [],
@@ -1463,22 +1520,25 @@ async def execute_test_cases(
                     },
                 )
 
-                post = await _evaluate_post_checks(
-                    tc,
-                    base_evidence="",
-                    run=run,
-                    body=body,
-                    password=password,
-                    resolved_dsn=resolved_dsn,
-                    dsn_error=dsn_error,
-                    cfg=cfg,
-                )
+                if is_api:
+                    post = await _evaluate_api_only(tc, run=run, body=body, password=password)
+                else:
+                    post = await _evaluate_post_checks(
+                        tc,
+                        base_evidence="",
+                        run=run,
+                        body=body,
+                        password=password,
+                        resolved_dsn=resolved_dsn,
+                        dsn_error=dsn_error,
+                        cfg=cfg,
+                    )
                 duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 db_result = BrowserRunResult(
                     run_id=db_exec_run_id,
                     test_case_id=tc_id,
                     test_id=test_id,
-                    worker_name="db-verifier-1",
+                    worker_name=worker,
                     persona=persona,
                     outcome=post["outcome"],
                     failure_reason=post["failure_reason"],
@@ -1492,9 +1552,9 @@ async def execute_test_cases(
                     deviation_notes=[],
                     network_summary=[],
                     blocker_action_needed=post["blocker_action_needed"],
-                    db_check_results=post["db_check_results"],
-                    api_logs=[],
-                    api_check_results=[],
+                    db_check_results=post.get("db_check_results", []),
+                    api_logs=post.get("api_logs", []),
+                    api_check_results=post.get("api_check_results", []),
                 )
                 result_data = db_result.model_dump(mode="json")
                 await db.save_execution(run_id, {**result_data, "started_at": started_iso})
@@ -1503,11 +1563,11 @@ async def execute_test_cases(
                 db_msg_ev = {
                     "event": "swarm.message",
                     "data": {
-                        "sender": "db-verifier-1",
+                        "sender": worker,
                         "recipient": "signoff-author",
                         "kind": "result" if result_data["outcome"] == "test_passed" else "warning",
                         "text": (
-                            f"{test_id} DB verification finished as {result_data['outcome']}: "
+                            f"{test_id} {v_kind} verification finished as {result_data['outcome']}: "
                             f"{result_data['evidence_summary'][:140]}"
                         ),
                         "timestamp": _now_iso(),
@@ -1521,9 +1581,9 @@ async def execute_test_cases(
                 db_done_ev = {
                     "event": "swarm.agent_status",
                     "data": {
-                        "agent": "db-verifier-1",
-                        "role": "DB Verifier",
-                        "model": "deterministic-sql",
+                        "agent": worker,
+                        "role": v_role,
+                        "model": v_model,
                         "status": "done",
                         "detail": f"Finished {test_id} ({result_data['outcome']})",
                         "timestamp": _now_iso(),

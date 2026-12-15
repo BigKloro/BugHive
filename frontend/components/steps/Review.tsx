@@ -24,6 +24,7 @@ const EXEC_MODES: ReadonlyArray<readonly [ExecutionMode, string]> = [
   ["ui", "UI only"],
   ["ui_db", "UI + DB"],
   ["db_only", "DB only"],
+  ["api_only", "API only"],
 ];
 const DB_ASSERTION_TYPES: ReadonlyArray<readonly [DbAssertionType, string]> = [
   ["row_count", "Row count"],
@@ -38,6 +39,7 @@ const API_OPERATORS: ReadonlyArray<readonly [ApiJsonOperator, string]> = [
   ["equals", "Equals"],
   ["contains", "Contains"],
   ["exists", "Exists"],
+  ["not_exists", "Not exists"],
   ["not_null", "Not null"],
 ];
 const NOTE_KINDS: ReadonlyArray<readonly [SpecNoteKind, string]> = [
@@ -60,6 +62,36 @@ const needsColumn = (t: DbAssertionType): boolean => t === "field_equals" || t =
 const needsExpected = (t: DbAssertionType): boolean => t === "row_count" || t === "field_equals" || t === "field_contains";
 const needsOperator = (t: DbAssertionType): boolean => t === "row_count";
 const apiOpNeedsExpected = (op: ApiJsonOperator): boolean => op === "equals" || op === "contains";
+const usesDb = (m: ExecutionMode): boolean => m === "ui_db" || m === "db_only";
+const usesBrowser = (m: ExecutionMode): boolean => m === "ui" || m === "ui_db";
+
+// api_only request fields are edited as raw text and parsed on save, so half-typed input survives.
+type ApiDraft = ApiCheckSpec & { headers_text?: string; query_text?: string; body_text?: string };
+const kvToText = (o?: Record<string, string>): string =>
+  Object.entries(o ?? {})
+    .map(([k, v]) => `${k}: ${v}`)
+    .join("\n");
+const textToKv = (t: string): Record<string, string> =>
+  Object.fromEntries(
+    t
+      .split("\n")
+      .map((ln) => {
+        const i = ln.indexOf(":");
+        return i < 0 ? ["", ""] : [ln.slice(0, i).trim(), ln.slice(i + 1).trim()];
+      })
+      .filter(([k]) => k),
+  );
+const bodyText = (c: ApiDraft): string =>
+  c.body_text ?? (c.json_body === undefined || c.json_body === null ? "" : JSON.stringify(c.json_body, null, 2));
+const parseBody = (c: ApiDraft): { ok: boolean; value: unknown } => {
+  const t = bodyText(c).trim();
+  if (!t) return { ok: true, value: null };
+  try {
+    return { ok: true, value: JSON.parse(t) };
+  } catch {
+    return { ok: false, value: null };
+  }
+};
 
 function blankDbCheck(index: number): DbCheckSpec {
   return {
@@ -121,13 +153,18 @@ function problemOf(c: Draft): string | null {
   const mode: ExecutionMode = c.execution_mode ?? "ui";
   if (!c.title.trim()) return "Title is required.";
   if (mode !== "db_only") {
-    if (c.navigation_goal.trim().length < 5) return "Goal needs at least 5 characters.";
-    if (c.expected_observable_assertion.trim().length < 5) return "Expected result needs at least 5 characters.";
+    if (usesBrowser(mode) && c.navigation_goal.trim().length < 5) return "Goal needs at least 5 characters.";
+    if (usesBrowser(mode) && c.expected_observable_assertion.trim().length < 5)
+      return "Expected result needs at least 5 characters.";
     const apiChecks = c.api_checks ?? [];
+    if (mode === "api_only" && apiChecks.length === 0) return "Add at least one API check.";
     for (let i = 0; i < apiChecks.length; i += 1) {
       const chk = apiChecks[i];
       if (!chk.label.trim()) return `API check #${i + 1}: label is required.`;
       if (!chk.path_pattern.trim()) return `API check #${i + 1}: path pattern is required.`;
+      if (mode === "api_only" && (chk.method === "ANY" || chk.path_pattern.includes("*")))
+        return `API check #${i + 1}: API-only needs a concrete method and path (no ANY or *).`;
+      if (mode === "api_only" && !parseBody(chk).ok) return `API check #${i + 1}: JSON body is not valid JSON.`;
       if (chk.expected_status !== null && chk.expected_status !== undefined) {
         if (!Number.isInteger(chk.expected_status) || chk.expected_status < 100 || chk.expected_status > 599) {
           return `API check #${i + 1}: expected status must be an integer between 100 and 599.`;
@@ -138,7 +175,7 @@ function problemOf(c: Draft): string | null {
       }
     }
   }
-  if (mode !== "ui") {
+  if (usesDb(mode)) {
     const checks = c.db_checks ?? [];
     if (checks.length === 0) return "Add at least one DB check.";
     for (let i = 0; i < checks.length; i += 1) {
@@ -156,8 +193,7 @@ function problemOf(c: Draft): string | null {
 const toPayload = (drafts: Draft[]): TestCaseInput[] =>
   drafts.map((d) => {
     const mode: ExecutionMode = d.execution_mode ?? "ui";
-    const dbChecks: DbCheckSpec[] =
-      mode === "ui"
+    const dbChecks: DbCheckSpec[] = !usesDb(mode)
         ? []
         : (d.db_checks ?? []).map((c) => ({
             id: c.id || undefined,
@@ -188,6 +224,13 @@ const toPayload = (drafts: Draft[]): TestCaseInput[] =>
               json_path: jsonPath,
               operator: op,
               expected_value: jsonPath && apiOpNeedsExpected(op) ? (c.expected_value ?? "").trim() : null,
+              ...(mode === "api_only"
+                ? {
+                    headers: textToKv((c as ApiDraft).headers_text ?? kvToText(c.headers)),
+                    query_params: textToKv((c as ApiDraft).query_text ?? kvToText(c.query_params)),
+                    json_body: parseBody(c).value,
+                  }
+                : {}),
             };
           });
     const tc: TestCaseInput & { key?: string } = {
@@ -375,7 +418,11 @@ export default function Review({
         return {
           ...d,
           execution_mode: nextMode,
-          db_checks: nextMode !== "ui" && checks.length === 0 ? [blankDbCheck(0)] : checks,
+          db_checks: usesDb(nextMode) && checks.length === 0 ? [blankDbCheck(0)] : checks,
+          api_checks:
+            nextMode === "api_only" && (d.api_checks ?? []).length === 0
+              ? [{ ...blankApiCheck(0), method: "GET" as ApiMethodFilter }]
+              : d.api_checks,
         };
       }),
     );
@@ -814,14 +861,16 @@ export default function Review({
               <button type="button" className="ttl" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : d.key)}>
                 <span>{d.title || "Untitled"}</span>
                 {d.category && <span className="tag">{d.category}</span>}
-                {mode !== "ui" && (
+                {usesDb(mode) && (
                   <span className="pill acc">
                     {mode === "db_only" ? "DB Only" : "UI + DB"}
                     {dbChecks.length > 0 ? ` · ${dbChecks.length}` : ""}
                   </span>
                 )}
                 {mode !== "db_only" && apiChecks.length > 0 && (
-                  <span className="pill acc">API · {apiChecks.length}</span>
+                  <span className="pill acc">
+                    {mode === "api_only" ? "API Only" : "API"} · {apiChecks.length}
+                  </span>
                 )}
                 {d.source_req_ids.map((r) => (
                   <span key={r} className="tag">
@@ -898,7 +947,7 @@ export default function Review({
                       options={EXEC_MODES}
                       value={mode}
                       onChange={(nextMode) => setExecutionMode(d.key, nextMode)}
-                      disabled={locked ? ["ui", "ui_db", "db_only"] : []}
+                      disabled={locked ? ["ui", "ui_db", "db_only", "api_only"] : []}
                     />
                   </div>
                   <label>
@@ -944,6 +993,8 @@ export default function Review({
                   </label>
                   {mode !== "db_only" ? (
                     <>
+                      {usesBrowser(mode) && (
+                        <>
                       <label className="full">
                         Goal (what the browser agent does)
                         <textarea
@@ -960,7 +1011,9 @@ export default function Review({
                           onChange={(e) => update(d.key, { expected_observable_assertion: e.target.value }, "expected_observable_assertion")}
                         />
                       </label>
-                      <details className="full api-checks-box" open={apiChecks.length > 0}>
+                        </>
+                      )}
+                      <details className="full api-checks-box" open={apiChecks.length > 0 || mode === "api_only"}>
                         <summary className="api-checks-summary">
                           <span>API assertions ({apiChecks.length})</span>
                           <span className="api-checks-chevron" aria-hidden="true">
@@ -970,7 +1023,9 @@ export default function Review({
                         <div className="api-checks-body">
                           <div className="api-checks-head">
                             <p className="hint m-0">
-                              Verified deterministically against captured XHR/Fetch API logs after UI actions complete.
+                              {mode === "api_only"
+                                ? "Each check is sent as a real request to the target origin (no browser). Use {{api_token}}, {{username}}, {{password}} for runtime secrets."
+                                : "Verified deterministically against captured XHR/Fetch API logs after UI actions complete."}
                             </p>
                             <button type="button" className="ghost sm" disabled={locked} onClick={() => addApiCheck(d.key)}>
                               <Icon name="plus" size={14} /> Add API check
@@ -1011,7 +1066,7 @@ export default function Review({
                                         updateApiCheck(d.key, ai, { method: e.target.value as ApiMethodFilter })
                                       }
                                     >
-                                      {API_METHODS.map((m) => (
+                                      {API_METHODS.filter((m) => mode !== "api_only" || m !== "ANY").map((m) => (
                                         <option key={m} value={m}>
                                           {m}
                                         </option>
@@ -1022,7 +1077,7 @@ export default function Review({
                                     Path pattern
                                     <input
                                       className="field font-mono text-[13px]"
-                                      placeholder="/api/orders or */checkout*"
+                                      placeholder={mode === "api_only" ? "/api/orders" : "/api/orders or */checkout*"}
                                       value={chk.path_pattern}
                                       onChange={(e) =>
                                         updateApiCheck(d.key, ai, { path_pattern: e.target.value }, "path_pattern")
@@ -1110,6 +1165,46 @@ export default function Review({
                                       )}
                                     </>
                                   )}
+                                  {mode === "api_only" && (
+                                    <>
+                                      <label className="api-check-full">
+                                        Headers (one per line, Name: value)
+                                        <textarea
+                                          className="field font-mono text-[13px]"
+                                          rows={2}
+                                          placeholder="Authorization: Bearer {{api_token}}"
+                                          value={(chk as ApiDraft).headers_text ?? kvToText(chk.headers)}
+                                          onChange={(e) =>
+                                            updateApiCheck(d.key, ai, { headers_text: e.target.value } as Partial<ApiDraft>, "headers")
+                                          }
+                                        />
+                                      </label>
+                                      <label className="api-check-full">
+                                        Query params (one per line, name: value)
+                                        <textarea
+                                          className="field font-mono text-[13px]"
+                                          rows={2}
+                                          placeholder="page: 1"
+                                          value={(chk as ApiDraft).query_text ?? kvToText(chk.query_params)}
+                                          onChange={(e) =>
+                                            updateApiCheck(d.key, ai, { query_text: e.target.value } as Partial<ApiDraft>, "query")
+                                          }
+                                        />
+                                      </label>
+                                      <label className="api-check-full">
+                                        JSON body
+                                        <textarea
+                                          className="field font-mono text-[13px]"
+                                          rows={3}
+                                          placeholder='{"amount": 100}'
+                                          value={bodyText(chk)}
+                                          onChange={(e) =>
+                                            updateApiCheck(d.key, ai, { body_text: e.target.value } as Partial<ApiDraft>, "body")
+                                          }
+                                        />
+                                      </label>
+                                    </>
+                                  )}
                                 </div>
                               </div>
                             );
@@ -1122,7 +1217,7 @@ export default function Review({
                       DB-only mode skips the browser — only the read-only SQL checks below will run.
                     </p>
                   )}
-                  {mode !== "ui" && (
+                  {usesDb(mode) && (
                     <div className="db-checks-sec full">
                       <div className="db-checks-head">
                         <div>

@@ -57,6 +57,13 @@ _FORBIDDEN_SQL_KEYWORDS: frozenset[str] = frozenset(
         "IMPORT",
         "EXPLAIN",
         "INTO",
+        # MSSQL / MySQL server-side file and remote access
+        "OPENROWSET",
+        "OPENQUERY",
+        "OPENDATASOURCE",
+        "LOAD_FILE",
+        "SHUTDOWN",
+        "KILL",
     }
 )
 
@@ -83,7 +90,7 @@ class DbGuardrailError(ValueError):
 
 
 def detect_db_engine(dsn: str) -> DbEngine:
-    """Detect whether `dsn` targets PostgreSQL or SQLite, rejecting unsupported schemes."""
+    """Detect the engine for `dsn` (PostgreSQL, MySQL, SQL Server, SQLite), rejecting unsupported schemes."""
     if not isinstance(dsn, str) or not dsn.strip():
         raise DbGuardrailError("Database DSN cannot be empty.")
 
@@ -97,13 +104,18 @@ def detect_db_engine(dsn: str) -> DbEngine:
             if not parsed.hostname and not parsed.path.strip("/"):
                 raise DbGuardrailError("PostgreSQL DSN must specify a host or database name.")
             return "postgresql"
+        if scheme in {"mssql", "sqlserver", "mysql"}:
+            parsed = urlparse(cleaned)
+            if not parsed.hostname:
+                raise DbGuardrailError(f"{scheme} DSN must specify a host.")
+            return "mysql" if scheme == "mysql" else "mssql"
         if scheme == "sqlite":
             rest = cleaned[len("sqlite://") :].split("#", 1)[0].split("?", 1)[0].strip()
             if not rest or rest == "/":
                 raise DbGuardrailError("SQLite DSN must specify a database file path.")
             return "sqlite"
         raise DbGuardrailError(
-            f"Unsupported database scheme '{scheme}'. Only PostgreSQL and SQLite are supported."
+            f"Unsupported database scheme '{scheme}'. Supported: postgresql, mysql, mssql/sqlserver, sqlite."
         )
 
     # Reject non-URL schemes (e.g. `mysql:foo.db`) while allowing Windows drive paths (`C:\...`).
