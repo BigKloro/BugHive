@@ -316,7 +316,7 @@ function DbVerificationEvidence({ checks, top = false }: { checks: DbCheckResult
                 </details>
               )}
               {chk.sample_rows.length > 0 && cols.length > 0 && (
-                <div className="db-sample-wrap overflow-x-auto">
+                <div className="db-sample-wrap relative overflow-x-auto">
                   <table className="db-sample-tbl">
                     <thead>
                       <tr>

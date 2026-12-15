@@ -209,7 +209,7 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
           {r.defects.length === 0 && r.coverage_gaps.length === 0 ? (
             <p className="hint">No defects and no coverage gaps.</p>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="relative overflow-x-auto">
               <table className="tbl">
                 <thead>
                   <tr>
@@ -260,7 +260,7 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
           )}
 
           <h2 className="h2">Traceability</h2>
-          <div className="overflow-x-auto">
+          <div className="relative overflow-x-auto">
             <table className="tbl">
               <thead>
                 <tr>

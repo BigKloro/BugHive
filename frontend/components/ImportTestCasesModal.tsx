@@ -841,7 +841,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                   </div>
                 )}
 
-                <div className="import-table-wrap overflow-x-auto">
+                <div className="import-table-wrap relative overflow-x-auto">
                   {preview.test_cases.length === 0 ? (
                     <div className="empty border-0 px-3 py-6">
                       No test cases were found in this sheet. Try switching sheets or adjusting the column mapping above.
