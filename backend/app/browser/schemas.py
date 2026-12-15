@@ -20,6 +20,7 @@ ActionType = Literal[
     "wait",
     "scroll",
     "go_back",
+    "reset_session",
     "finish",
 ]
 BrowserOutcome = Literal["in_progress", "test_passed", "bug_detected", "agent_blocked"]
@@ -37,6 +38,7 @@ FailureReason = Literal[
     "llm_error",
     "db_connection_error",
     "db_query_blocked",
+    "session_collision",
 ]
 
 
@@ -130,6 +132,14 @@ class StepRecord(BaseModel):
     warning: str | None = None
 
 
+class RoleCredential(BaseModel):
+    """Runtime-only login for one role/persona; the password never leaves process memory."""
+
+    role: str = Field(..., min_length=1, max_length=60)
+    username: str = Field(..., min_length=1, max_length=200)
+    password: str = Field(default="", repr=False, exclude=True)
+
+
 class BrowserRunRequest(BaseModel):
     """Execution input for running a single test case on any target URL."""
 
@@ -152,6 +162,7 @@ class BrowserRunRequest(BaseModel):
     # Transient runtime-only credentials (never persisted to SQLite or sent to LLMs)
     login_username: str | None = None
     login_password: str | None = Field(default=None, repr=False, exclude=True)
+    role_credentials: list[RoleCredential] = Field(default_factory=list, repr=False, exclude=True)
 
     @classmethod
     def from_test_case(
@@ -167,6 +178,7 @@ class BrowserRunRequest(BaseModel):
         model_pairing: ModelPairingConfig | None = None,
         login_username: str | None = None,
         login_password: str | None = None,
+        role_credentials: list[RoleCredential] | None = None,
     ) -> BrowserRunRequest:
         return cls(
             test_case_id=str(tc.get("id", "")),
@@ -185,6 +197,7 @@ class BrowserRunRequest(BaseModel):
             model_pairing=model_pairing or ModelPairingConfig(),
             login_username=login_username,
             login_password=login_password,
+            role_credentials=list(role_credentials or []),
         )
 
 

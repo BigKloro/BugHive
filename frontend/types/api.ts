@@ -202,6 +202,7 @@ export type ActionType =
   | "wait"
   | "scroll"
   | "go_back"
+  | "reset_session"
   | "finish";
 export type BrowserOutcome = "in_progress" | "test_passed" | "bug_detected" | "agent_blocked";
 export type FinalOutcome = Exclude<BrowserOutcome, "in_progress">;
@@ -518,6 +519,7 @@ export interface ExecuteRequest {
   readonly_mode?: boolean;
   login_username?: string;
   login_password?: string;
+  role_credentials?: { role: string; username: string; password: string }[];
   db_profile?: string;
   db_dsn?: string;
 }
