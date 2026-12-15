@@ -47,7 +47,9 @@ flowchart LR
 
 Each milestone below is designed to ship independently as a small, verifiable PR while keeping BugHive generic and domain-agnostic.
 
-### Milestone 2A — Multi-Role Runtime Credential Pool & Session-Collision Guard
+### Milestone 2A — Multi-Role Runtime Credential Pool & Session-Collision Guard (`COMPLETED`)
+
+> Shipped: `ExecuteRequest.role_credentials` (runtime only, `SecretStr`), persona-matched login, `__ROLE_PASSWORD:<role>__` sentinel, `reset_session` action, and generic session-collision detection: a password field back on the login path after a successful login, without a logout click, `reset_session` or navigation, gives 1 warning + re-login, and the 2nd one blocks as `session_collision`. Execute shows a **Role logins** table (detected personas + added roles). Tests: `backend/tests/test_multi_role_session.py`.
 **Problem:** Enterprise SIT workflows involve multiple roles (e.g., Maker, Reviewer, Approver, Auditor) across a run—and often require logging out of Role A and logging into Role B inside a single end-to-end test case. Concurrent runners sharing one account can also trigger forced logouts on single-session apps.
 
 **Scope:**

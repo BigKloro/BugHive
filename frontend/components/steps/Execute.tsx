@@ -648,6 +648,9 @@ export default function Execute({
   const [readonlyMode, setReadonlyMode] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [roleCreds, setRoleCreds] = useState<Record<string, { username: string; password: string }>>({});
+  const [extraRoles, setExtraRoles] = useState<string[]>([]);
+  const [newRole, setNewRole] = useState("");
   const [pickedDbMode, setPickedDbMode] = useState<"profile" | "dsn" | null>(null);
   const [pickedDbProfile, setPickedDbProfile] = useState<string | null>(null);
   const [dbDsn, setDbDsn] = useState("");
@@ -875,6 +878,29 @@ export default function Execute({
   const allDbOnly =
     selectedCases.length > 0 && selectedCases.every((t) => (t.execution_mode ?? "ui") === "db_only");
 
+  const batchPersonas = useMemo(
+    () => [
+      ...new Set(
+        selectedCases
+          .filter((t) => (t.execution_mode ?? "ui") !== "db_only")
+          .map((t) => t.persona.trim())
+          .filter(Boolean),
+      ),
+    ],
+    [selectedCases],
+  );
+  const roleRows = [...batchPersonas, ...extraRoles.filter((r) => !batchPersonas.includes(r))];
+  const setRoleField = (role: string, field: "username" | "password", value: string) =>
+    setRoleCreds((prev) => ({
+      ...prev,
+      [role]: { username: prev[role]?.username ?? "", password: prev[role]?.password ?? "", [field]: value },
+    }));
+  const addRole = () => {
+    const r = newRole.trim();
+    if (r && !roleRows.includes(r)) setExtraRoles((prev) => [...prev, r]);
+    setNewRole("");
+  };
+
   const effectiveOrder: ExecutionOrder =
     executionOrderOverride ?? (scopeMode === "flow" ? "sequential" : "parallel");
 
@@ -1010,12 +1036,20 @@ export default function Execute({
     };
     if (username.trim()) req.login_username = username.trim();
     if (password) req.login_password = password;
+    const roleCredentials = roleRows.flatMap((role) => {
+      const c = roleCreds[role];
+      return c?.username.trim() ? [{ role, username: c.username.trim(), password: c.password }] : [];
+    });
+    if (roleCredentials.length > 0) req.role_credentials = roleCredentials;
     if (dbMode === "dsn" && dbDsn.trim()) {
       req.db_dsn = dbDsn.trim();
     } else if (dbMode === "profile" && dbProfile && (needsDb || pickedDbMode !== null || pickedDbProfile !== null)) {
       req.db_profile = dbProfile;
     }
     setPassword(""); // runtime only: never kept after the request is sent
+    setRoleCreds((prev) =>
+      Object.fromEntries(Object.entries(prev).map(([k, v]) => [k, { ...v, password: "" }])),
+    ); // role passwords are runtime only too
     setDbDsn(""); // runtime only: never kept after the request is sent
     setDbTestResult(null);
     setDbTestError(null);
@@ -1556,6 +1590,60 @@ export default function Execute({
               onChange={(e) => setPassword(e.target.value)}
             />
           </div>
+          <details className="py-2" open={roleRows.length > 1 || undefined}>
+            <summary className="flex min-h-9 cursor-pointer items-center font-medium text-acc">
+              Role logins ({roleRows.length})
+            </summary>
+            <p className="d mt-1 text-[13px] text-mute">
+              One login per persona/role. Each test logs in as its persona&apos;s account; tests that switch roles
+              (maker → checker) can use the others. Passwords are runtime only and cleared after Run.
+            </p>
+            <div className="role-grid">
+              <span className="hd">Role</span>
+              <span className="hd">Username</span>
+              <span className="hd">Password</span>
+              {roleRows.map((role) => (
+                <div key={role} className="contents">
+                  <span className="role-name mono text-[13px]">{role}</span>
+                  <input
+                    className="field"
+                    autoComplete="off"
+                    placeholder="Username"
+                    aria-label={`Username for ${role}`}
+                    value={roleCreds[role]?.username ?? ""}
+                    onChange={(e) => setRoleField(role, "username", e.target.value)}
+                  />
+                  <input
+                    className="field"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Password"
+                    aria-label={`Password for ${role}`}
+                    value={roleCreds[role]?.password ?? ""}
+                    onChange={(e) => setRoleField(role, "password", e.target.value)}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <input
+                className="field sm:w-48"
+                placeholder="Add role (e.g. approver)"
+                aria-label="New role name"
+                value={newRole}
+                onChange={(e) => setNewRole(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addRole();
+                  }
+                }}
+              />
+              <button type="button" className="ghost sm" onClick={addRole} disabled={!newRole.trim()}>
+                Add role
+              </button>
+            </div>
+          </details>
         </>
       )}
       {needsDb ? (

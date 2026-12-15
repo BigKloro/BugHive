@@ -35,7 +35,7 @@ from app.browser.agent import PlaywrightBrowserAgent, stream_parallel_suite
 from app.browser.api_logs import ApiCheckSpec, evaluate_api_checks
 from app.browser.guardrails import origin_for_url
 from app.browser.playbook import SitePlaybook
-from app.browser.schemas import BrowserRunRequest, BrowserRunResult
+from app.browser.schemas import BrowserRunRequest, BrowserRunResult, RoleCredential
 from app.core.cli_llm import create_cli_model
 from app.core.config import (
     ModelPairingConfig,
@@ -289,6 +289,12 @@ class DbConnectionTestRequest(BaseModel):
     db_dsn: SecretStr | None = None
 
 
+class RoleCredentialIn(BaseModel):
+    role: str = Field(..., min_length=1, max_length=60)
+    username: str = Field(..., min_length=1, max_length=200)
+    password: SecretStr = SecretStr("")
+
+
 class ExecuteRequest(BaseModel):
     test_case_ids: list[str] | None = None
     concurrency: int = Field(default=2, ge=1, le=3)
@@ -299,6 +305,7 @@ class ExecuteRequest(BaseModel):
     # Transient credentials & DB target: used for this request only, never persisted or echoed.
     login_username: str | None = None
     login_password: SecretStr | None = None
+    role_credentials: list[RoleCredentialIn] = Field(default_factory=list, max_length=10)
     db_profile: str | None = None
     db_dsn: SecretStr | None = None
 
@@ -1295,6 +1302,11 @@ async def execute_test_cases(
     ui_cases = [tc for tc in selected if (tc.get("execution_mode") or "ui") != "db_only"]
     tc_by_id = {str(tc["id"]): tc for tc in selected}
 
+    role_creds = [
+        RoleCredential(role=c.role.strip(), username=c.username.strip(), password=c.password.get_secret_value())
+        for c in body.role_credentials
+        if c.role.strip() and c.username.strip()
+    ]
     requests = [
         BrowserRunRequest.from_test_case(
             tc,
@@ -1305,6 +1317,7 @@ async def execute_test_cases(
             model_pairing=pairing,
             login_username=body.login_username or None,
             login_password=password,
+            role_credentials=role_creds,
         )
         for tc in ui_cases
     ]
