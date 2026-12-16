@@ -244,13 +244,8 @@ export default function Workspace() {
       if (ctrl.signal.aborted) aborted = true;
       else setError(errorMessage(e));
     }
-    liveRunId.current = null;
-    setLive(null);
-    if (aborted) {
-      setStopped(current.id);
-      setAnnounce(t(kind === "generate" ? "shell.announce.genStopped" : "shell.announce.execStopped"));
-    } else setAnnounce(t(kind === "generate" ? "shell.announce.genReady" : "shell.announce.execDone"));
-    if (kind === "generate") setGenCount((n) => n + 1);
+    // Reload before clearing `live`: with live gone, the stale run (no cases yet) would cap the step
+    // and the URL guard would bounce the user from Generate back to Scope.
     try {
       // Backend resets a disconnected run's status asynchronously; a short wait avoids reading a stale "generating".
       if (aborted) await new Promise((r) => setTimeout(r, 400));
@@ -258,6 +253,13 @@ export default function Workspace() {
     } catch (e) {
       setError(errorMessage(e));
     }
+    liveRunId.current = null;
+    setLive(null);
+    if (aborted) {
+      setStopped(current.id);
+      setAnnounce(t(kind === "generate" ? "shell.announce.genStopped" : "shell.announce.execStopped"));
+    } else setAnnounce(t(kind === "generate" ? "shell.announce.genReady" : "shell.announce.execDone"));
+    if (kind === "generate") setGenCount((n) => n + 1);
   };
 
   const generate = (current: Run) => {
