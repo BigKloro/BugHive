@@ -4,14 +4,20 @@ import { createElement, Fragment, useCallback, useSyncExternalStore, type ReactN
 import * as common from "./messages/common";
 import * as shell from "./messages/shell";
 import * as settings from "./messages/settings";
+import * as scopeGenerate from "./messages/scopeGenerate";
+import * as review from "./messages/review";
+import * as importModal from "./messages/importModal";
+import * as execute from "./messages/execute";
+import * as signoff from "./messages/signoff";
+import * as hive from "./messages/hive";
 
 export type Locale = "en" | "id";
 export type MessageParams = Record<string, string | number>;
 
 // ponytail: one flat dictionary per locale; domain files keep each module small.
-const EN = { ...common.en, ...shell.en, ...settings.en };
+const EN = { ...common.en, ...shell.en, ...settings.en, ...scopeGenerate.en, ...review.en, ...importModal.en, ...execute.en, ...signoff.en, ...hive.en };
 export type MessageKey = keyof typeof EN;
-const ID: Record<MessageKey, string> = { ...common.id, ...shell.id, ...settings.id };
+const ID: Record<MessageKey, string> = { ...common.id, ...shell.id, ...settings.id, ...scopeGenerate.id, ...review.id, ...importModal.id, ...execute.id, ...signoff.id, ...hive.id };
 const MESSAGES: Record<Locale, Record<MessageKey, string>> = { en: EN, id: ID };
 
 const KEY = "qa.lang";

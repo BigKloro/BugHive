@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { Run } from "@/types/api";
 import { BASE_ROSTER, rosterCards, type SwarmView } from "@/lib/swarm";
 import { BarNote, fmtElapsed, Icon, PageFrame, Pill } from "@/components/ui";
+import { plural, useI18n } from "@/lib/i18n";
 
 interface Props {
   run: Run;
@@ -21,11 +22,12 @@ interface Props {
 const DONE = new Set(["done", "failed"]);
 
 export default function Generate({ run, view, liveSince, stopped, error, onDismissError, onStop, onContinue, onOpenHive }: Props) {
+  const { t, locale } = useI18n();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (liveSince === null) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
   }, [liveSince]);
 
   const live = liveSince !== null;
@@ -37,32 +39,41 @@ export default function Generate({ run, view, liveSince, stopped, error, onDismi
   const elapsed = live ? now - liveSince : firstStart && lastEnd ? Date.parse(lastEnd) - Date.parse(firstStart) : 0;
   const finished = !live && run.test_cases.length > 0;
   const importedDirectly = !live && !started && run.test_cases.length > 0 && run.swarm_events.length === 0;
-  const state = live ? "Working" : stopped ? "Stopped" : finished ? "Finished" : started ? "Interrupted" : null;
+  const state = live
+    ? t("common.agent.working")
+    : stopped
+      ? t("common.agent.stopped")
+      : finished
+        ? t("scopeGenerate.gen.finished")
+        : started
+          ? t("scopeGenerate.gen.interrupted")
+          : null;
+  const n = run.test_cases.length;
   const pct = Math.round((doneCount / agents.length) * 100);
 
   return (
     <PageFrame
-      label="Step 2 of 5"
+      label={t("common.stepOf", { n: 2 })}
       title="Generate"
-      lede="Three writers draft test cases in parallel, then the QA reviewer checks them and sends weak ones back."
+      lede={t("scopeGenerate.gen.lede")}
       error={error}
       onDismissError={onDismissError}
       bar={
         <>
           <BarNote id="gen-note">
             {live
-              ? "Continue unlocks when every agent finishes."
+              ? t("scopeGenerate.gen.noteLive")
               : stopped
-                ? "Stopped. Go back to Scope to start again."
+                ? t("scopeGenerate.gen.noteStopped")
                 : importedDirectly
-                  ? `${run.test_cases.length} imported test case${run.test_cases.length === 1 ? "" : "s"} ready.`
+                  ? t(plural(locale, n, "scopeGenerate.gen.noteImportedOne", "scopeGenerate.gen.noteImportedMany"), { n })
                   : finished
-                    ? `${run.test_cases.length} test cases ready.`
+                    ? t("scopeGenerate.gen.noteReady", { n })
                     : ""}
           </BarNote>
           {live && (
             <button type="button" className="ghost" onClick={onStop}>
-              Stop
+              {t("scopeGenerate.gen.stop")}
             </button>
           )}
           <button
@@ -72,7 +83,7 @@ export default function Generate({ run, view, liveSince, stopped, error, onDismi
             aria-describedby="gen-note"
             onClick={() => finished && onContinue()}
           >
-            Continue to review
+            {t("scopeGenerate.gen.continue")}
           </button>
         </>
       }
@@ -81,35 +92,33 @@ export default function Generate({ run, view, liveSince, stopped, error, onDismi
         <div className="banner info" role="status">
           <Icon name="sheet" />
           <div className="grid gap-1">
-            <b>Test cases were imported directly (AI generation skipped).</b>
+            <b>{t("scopeGenerate.gen.importedTitle")}</b>
             <span>
-              {run.test_cases.length} test case{run.test_cases.length === 1 ? "" : "s"} ready for review and execution. You can still start AI generation from Step 1 (Scope) to replace them.
+              {t(plural(locale, n, "scopeGenerate.gen.importedBodyOne", "scopeGenerate.gen.importedBodyMany"), { n })}
             </span>
           </div>
         </div>
       ) : !state ? (
         <div className="empty">
           <Icon name="clock" />
-          <span>Nothing generated yet. Start from the Scope step.</span>
+          <span>{t("scopeGenerate.gen.empty")}</span>
         </div>
       ) : (
         <>
           <div className="status-line" aria-live="polite">
             <b>{state}</b>
-            <span>{fmtElapsed(elapsed)} elapsed</span>
-            <span>
-              {doneCount} of {agents.length} agents done
-            </span>
+            <span>{t("scopeGenerate.gen.elapsed", { time: fmtElapsed(elapsed) })}</span>
+            <span>{t("scopeGenerate.gen.agentsDone", { done: doneCount, total: agents.length })}</span>
             {live && (
               <button type="button" className="ghost sm" onClick={onOpenHive}>
-                Watch in the Hive
+                {t("scopeGenerate.gen.watch")}
               </button>
             )}
           </div>
-          <div className="prog" role="progressbar" aria-label="Generation progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+          <div className="prog" role="progressbar" aria-label={t("scopeGenerate.gen.progress")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
             <i style={{ width: `${pct}%` }} />
           </div>
-          <h2 className="h2">Agents</h2>
+          <h2 className="h2">{t("scopeGenerate.gen.agents")}</h2>
           <div className="rows">
             {agents.map((a, i) => (
               <div key={a.agent} className="row grid-cols-[22px_minmax(0,1fr)_auto]">
@@ -118,26 +127,26 @@ export default function Generate({ run, view, liveSince, stopped, error, onDismi
                 </span>
                 <div>
                   <span className="t">{a.agent}</span>
-                  <span className="d">{a.detail || (a.status === "waiting" ? "Waiting for its turn" : "")}</span>
+                  <span className="d">{a.detail || (a.status === "waiting" ? t("scopeGenerate.gen.waitingTurn") : "")}</span>
                 </div>
                 {a.status === "done" ? (
                   <Pill tone="ok" icon="check">
-                    Done
+                    {t("common.agent.done")}
                   </Pill>
                 ) : a.status === "failed" ? (
                   <Pill tone="bad" icon="stop">
-                    Failed
+                    {t("common.agent.failed")}
                   </Pill>
                 ) : a.status === "working" || a.status === "revising" ? (
                   live ? (
                     <Pill tone="acc" icon="spin">
-                      {a.status === "revising" ? "Revising" : "Working"}
+                      {a.status === "revising" ? t("common.agent.revising") : t("common.agent.working")}
                     </Pill>
                   ) : (
-                    <Pill icon="minus">Stopped</Pill>
+                    <Pill icon="minus">{t("common.agent.stopped")}</Pill>
                   )
                 ) : (
-                  <Pill icon="clock">Waiting</Pill>
+                  <Pill icon="clock">{t("common.agent.waiting")}</Pill>
                 )}
               </div>
             ))}

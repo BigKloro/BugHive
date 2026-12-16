@@ -1,4 +1,5 @@
 import type { Preset } from "@/types/api";
+import type { MessageKey } from "@/lib/i18n";
 
 export interface PresetMeta {
   id: Preset;
@@ -9,7 +10,8 @@ export interface PresetMeta {
   extraAllowedHosts: string[];
   defaultPersona: string;
   personas: string[];
-  hint: string;
+  /** UI hint, translated with t(). */
+  hintKey: MessageKey;
   sampleSpec: string;
 }
 
@@ -23,7 +25,7 @@ export const PRESETS: Record<Preset, PresetMeta> = {
     extraAllowedHosts: [],
     defaultPersona: "standard_user",
     personas: ["standard_user", "locked_out_user", "problem_user", "error_user", "performance_glitch_user"],
-    hint: "Origin locked to www.saucedemo.com.",
+    hintKey: "scopeGenerate.hint.saucedemo",
     sampleSpec: `# REQ-LOGIN-01 Login
 A registered user can sign in with a valid username and password and lands on the product list.
 Invalid credentials show an inline error message and keep the user on the login page.
@@ -48,7 +50,7 @@ Checkout requires first name, last name and postal code; a missing field shows a
       "admin@practicesoftwaretesting.com",
       "guest",
     ],
-    hint: "Includes api.practicesoftwaretesting.com in allowed hosts for catalog and auth APIs.",
+    hintKey: "scopeGenerate.hint.practicesoftwaretesting",
     sampleSpec: `# REQ-PST-SEARCH-01 Catalog search and filtering
 Searching for a tool keyword (e.g., "Pliers") filters the catalog grid to matching products.
 
@@ -67,7 +69,7 @@ Signing in on /auth/login with valid customer credentials navigates to the My ac
     extraAllowedHosts: ["code.jquery.com", "cdnjs.cloudflare.com", "maxcdn.bootstrapcdn.com"],
     defaultPersona: "default_user",
     personas: ["default_user"],
-    hint: "Uses http://uitestingplayground.com and allows its jQuery/Bootstrap CDN scripts.",
+    hintKey: "scopeGenerate.hint.uitestingplayground",
     sampleSpec: `# REQ-UIP-DYN-01 Dynamic ID button
 On /dynamicid, clicking "Button with Dynamic ID" succeeds without relying on unstable element IDs.
 
@@ -86,7 +88,7 @@ On /sampleapp, logging in with any non-empty user name and password "pwd" shows 
     extraAllowedHosts: [],
     defaultPersona: "standard_user",
     personas: [],
-    hint: "Browser runners stay on this site's origin plus any extra allowed hosts.",
+    hintKey: "scopeGenerate.hint.custom",
     sampleSpec: `# REQ-LOGIN-01 Login
 A registered user can sign in with valid credentials and lands on the main workspace.
 Invalid credentials show a clear validation error and keep the user on the sign-in screen.
