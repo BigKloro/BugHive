@@ -20,6 +20,7 @@ Read context/DECISIONS.md before changing a design choice.
 - Keep overlays (drawers, backdrops, `aria-live` regions) outside the `.app` grid; extra grid children add rows that shrink the app height.
 - Return focus to a control inside an `inert` region in an effect after the overlay closes, not in the close handler.
 - React Compiler lint forbids setState directly in effects: read URL hash / `matchMedia` with `useSyncExternalStore`.
+- UI text goes through `useI18n()` (`frontend/lib/i18n`): add each key to `messages/<domain>.ts` in both `en` and `id`, then run `npm run i18n:check`. Backend-bound data and LLM prompts stay English.
 - Verify UI changes with headless Playwright from the venv (light/dark at 390/1440/1920, no console errors, no horizontal scroll) before reporting done.
 
 ## Keep context current
