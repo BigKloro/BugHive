@@ -58,7 +58,7 @@ All translations must follow this glossary consistently across every component:
 ### Terms Kept in English (Standard QA / Tech Vocabulary)
 - Brand & shell landmarks: `BugHive`, `Hive`, `Scope`, `Generate`, `Review`, `Execute`, `Sign-Off`
 - Verdicts: `GO`, `CONDITIONAL GO`, `NO-GO`
-- QA & engineering nouns: `Test Case`, `Run`, `RTM`, `SIT`, `Precondition`, `Assertion`, `Persona`, `Story`, `AI Flow`, `Endpoint`, `Payload`, `Header`, `Query`, `Screenshot`, `Token`, `Prompt`, `Provider`, `Model`, `Effort`, `DSN`, `API`, `DB`, `SQL`, `CSV`, `Excel`, `Google Sheets`, `Google Drive`, `Jira`, `PDF`, `URL`, `CLI`, `PATH`, `OAuth`, `Fixture`
+- QA & engineering nouns: `Test Case`, `Run`, `RTM`, `SIT`, `Precondition`, `Assertion`, `Persona`, `Story`, `AI Flow`, `Endpoint`, `Payload`, `Header`, `Query`, `Screenshot`, `Token`, `Prompt`, `Provider`, `Model`, `Effort`, `DSN`, `API`, `DB`, `SQL`, `CSV`, `Excel`, `Google Sheets`, `Google Drive`, `Jira`, `PDF`, `URL`, `CLI`, `PATH`, `OAuth`, `Fixture`, `Severity`, `Evidence`, `Interrupted`, `Undo`, `Redo`, `Collapse`, `Expand`
 
 ### Standardized Translations
 
