@@ -1,6 +1,6 @@
 # BugHive — Bahasa Indonesia Language Switcher Plan (`EN / ID`)
 
-> **Status:** `IN PROGRESS` (Milestones 1–2 shipped)
+> **Status:** `IN PROGRESS` (Milestones 1–3 shipped)
 
 ## Goal Description
 
@@ -184,7 +184,9 @@ Each domain file exports `en` (with `as const`) and `id: Record<keyof typeof en,
 
 ---
 
-### Milestone 3 — Workflow Steps 4–5 & Swarm Hive Visualizer (`PLANNED`)
+### Milestone 3 — Workflow Steps 4–5 & Swarm Hive Visualizer (`COMPLETED`)
+
+> **Shipped:** dictionaries `execute.ts`, `signoff.ts`, `hive.ts`. Category groups in Execute are keyed by raw dimension ids (labels translate at render), so selections survive a language switch. Backend/LLM text (flow disclaimer from the API, report narrative, defects, agent roles and stream messages) is shown as received; verdict labels stay English. Times and dates use the active locale. Verified: tsc, lint, build, `i18n:check` (805 keys) clean; headless Playwright en/id × light/dark × 390/1440/1920 on steps 4–5 and the Hive drawer, 0 console errors, no horizontal overflow.
 
 #### [MODIFY] [Execute.tsx](file:///d:/PROJECTS/BugHive/frontend/components/steps/Execute.tsx)
 - Localize step label (`Langkah 4 dari 5`), lede, 4-mode selective execution picker (`Semua` / `Per Story` / `Per Kategori` / `AI Flow`), category facet pills, quick status filters, AI Flow token disclaimer banner & automability triage badges (`Siap UI`, `Perlu DB`, `Multi-Role`, `Tinjau Manual`), execution settings (order, stop-on-failure, read-only guard, step budget, parallel runners, PII blur, full-page screenshots, ignore HTTPS errors), multi-role login table, fixtures upload, DB verification section, live progress bar & token estimates, and execution evidence viewer; pass `focusKey="step-4"`.

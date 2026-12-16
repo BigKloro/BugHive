@@ -1,4 +1,44 @@
-// Filled per docs/I18N_PLAN.md. Keys are prefixed "hive.".
-export const en = {} as const;
+// Swarm hive visualizer (Hive.tsx) and its drawer (HiveDrawer.tsx).
+export const en = {
+  "hive.firstEvent": "First event",
+  "hive.prevEvent": "Previous event",
+  "hive.nextEvent": "Next event",
+  "hive.playReplay": "Play replay",
+  "hive.pauseReplay": "Pause replay",
+  "hive.replayPosition": "Replay position",
+  "hive.live": "Live",
+  "hive.position": "{n} of {total} · #{index} at {time} ({offset})",
+  "hive.offset": "+{m}m {s}s",
+  "hive.noEvents": "No swarm events yet. Generate test cases to wake the hive.",
+  "hive.svgLabel": "Agent hive: bees grouped by status",
+  "hive.coordinator": "Coordinator",
+  "hive.doneCount": "{done} of {total} done",
+  "hive.noMessages": "No messages yet.",
+  "hive.noActivity": "No activity yet.",
+  "hive.agentMessages": "Agent messages",
+  "hive.closeHive": "Close hive",
+  "hive.activity": "Activity",
+  "hive.openRun": "Open a run to see its agents.",
+} as const;
 
-export const id: Record<keyof typeof en, string> = {};
+export const id: Record<keyof typeof en, string> = {
+  "hive.firstEvent": "Event pertama",
+  "hive.prevEvent": "Event sebelumnya",
+  "hive.nextEvent": "Event berikutnya",
+  "hive.playReplay": "Putar replay",
+  "hive.pauseReplay": "Jeda replay",
+  "hive.replayPosition": "Posisi replay",
+  "hive.live": "Aktif",
+  "hive.position": "{n} dari {total} · #{index} pukul {time} ({offset})",
+  "hive.offset": "+{m}m {s}d",
+  "hive.noEvents": "Belum ada event swarm. Generate test case untuk membangunkan hive.",
+  "hive.svgLabel": "Hive agent: lebah dikelompokkan menurut status",
+  "hive.coordinator": "Koordinator",
+  "hive.doneCount": "{done} dari {total} selesai",
+  "hive.noMessages": "Belum ada pesan.",
+  "hive.noActivity": "Belum ada aktivitas.",
+  "hive.agentMessages": "Pesan agent",
+  "hive.closeHive": "Tutup hive",
+  "hive.activity": "Aktivitas",
+  "hive.openRun": "Buka run untuk melihat agent-nya.",
+};
