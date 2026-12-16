@@ -12,14 +12,14 @@ export const metadata: Metadata = {
     "Local-first SIT copilot: spec to LangGraph test generation, human review, parallel Playwright execution and evidence-backed sign-off.",
 };
 
-// Applies the saved theme before first paint so there is no light/dark flash.
-const THEME_SCRIPT = `try{var t=localStorage.getItem("qa.theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}`;
+// Applies the saved theme and language before first paint so there is no light/dark flash.
+const INIT_SCRIPT = `try{var t=localStorage.getItem("qa.theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t;if(localStorage.getItem("qa.lang")==="id")document.documentElement.lang="id"}catch(e){}`;
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className={`${geist.variable} ${geistMono.variable} antialiased`} suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+        <script dangerouslySetInnerHTML={{ __html: INIT_SCRIPT }} />
       </head>
       <body>{children}</body>
     </html>

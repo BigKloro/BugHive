@@ -12,14 +12,15 @@ import type {
 } from "@/types/api";
 import { api } from "@/lib/api";
 import ModelPairingPicker from "@/components/ModelPairingPicker";
-import { BarNote, errorMessage, Icon, PageFrame, Pill, prefs, Segmented } from "@/components/ui";
+import { BarNote, errorMessage, Icon, LanguageSwitcher, PageFrame, Pill, prefs, Segmented } from "@/components/ui";
+import { useI18n, type MessageKey } from "@/lib/i18n";
 
 type Theme = "system" | "light" | "dark";
 
-const MODES: ReadonlyArray<readonly [RetrievalMode, string]> = [
-  ["hybrid_rerank", "Hybrid + rerank"],
-  ["hybrid_rrf", "Hybrid (RRF)"],
-  ["dense_only", "Dense only"],
+const MODES: ReadonlyArray<readonly [RetrievalMode, MessageKey]> = [
+  ["hybrid_rerank", "settings.mode.rerank"],
+  ["hybrid_rrf", "settings.mode.rrf"],
+  ["dense_only", "settings.mode.dense"],
 ];
 
 function readTheme(): Theme {
@@ -37,6 +38,7 @@ interface Props {
 }
 
 export default function Settings({ catalog, qdrantPoints, googleSheets, dbProfiles, googleJustConnected, onIndexed }: Props) {
+  const { t, tr } = useI18n();
   const [theme, setThemeState] = useState<Theme>(readTheme);
   const [pairing, setPairingState] = useState<ModelPairing | null>(() => (catalog ? prefs.defaultPairing(catalog.default_pairing) : null));
   const effectivePairing = pairing ?? (catalog ? prefs.defaultPairing(catalog.default_pairing) : null);
@@ -67,11 +69,11 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, dbProfil
     };
   }, []);
 
-  const setTheme = (t: Theme) => {
-    setThemeState(t);
-    prefs.set("qa.theme", t === "system" ? null : t);
-    if (t === "system") delete document.documentElement.dataset.theme;
-    else document.documentElement.dataset.theme = t;
+  const setTheme = (th: Theme) => {
+    setThemeState(th);
+    prefs.set("qa.theme", th === "system" ? null : th);
+    if (th === "system") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = th;
   };
   const setPairing = (p: ModelPairing) => {
     setPairingState(p);
@@ -94,7 +96,7 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, dbProfil
   const ingestDemo = () =>
     guard("ingest", async () => {
       const r = await api.ingestDemo();
-      setNotice(`Indexed ${r.docs_indexed} demo docs into ${r.chunks_indexed} chunks in ${(r.elapsed_ms / 1000).toFixed(1)}s.`);
+      setNotice(t("settings.indexedDemo", { docs: r.docs_indexed, chunks: r.chunks_indexed, secs: (r.elapsed_ms / 1000).toFixed(1) }));
       onIndexed();
     });
 
@@ -122,7 +124,7 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, dbProfil
           title: res.title || stem,
         }));
         setWarnings(res.warnings);
-        setNotice(`Extracted ${res.page_count} page(s) from ${res.filename}. Review metadata below and click Index this spec.`);
+        setNotice(t("settings.extracted", { n: res.page_count, file: res.filename }));
       } catch (err) {
         setError(errorMessage(err));
       } finally {
@@ -144,7 +146,7 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, dbProfil
     e.preventDefault();
     void guard("upload", async () => {
       const r = await api.uploadSpec(spec);
-      setNotice(`Indexed spec ${r.doc_id} as ${r.chunks_indexed} chunk(s).`);
+      setNotice(t("settings.indexedSpec", { id: r.doc_id, n: r.chunks_indexed }));
       setWarnings([]);
       setSpec((s) => ({ ...s, doc_id: "", title: "", content: "" }));
       onIndexed();
@@ -165,7 +167,7 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, dbProfil
   const disconnectGoogle = () =>
     guard("google", async () => {
       await api.googleDisconnect();
-      setNotice("Disconnected Google Drive.");
+      setNotice(t("settings.disconnected"));
       onIndexed();
     });
 
@@ -174,7 +176,7 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, dbProfil
       const r = await api.clearSiteMemory(origin);
       const refreshed = await api.siteMemory();
       setSiteMemory(refreshed.origins);
-      setNotice(origin ? `Cleared ${r.deleted} site memory note(s) for ${origin}.` : `Cleared ${r.deleted} site memory note(s).`);
+      setNotice(origin ? t("settings.memoryClearedOrigin", { n: r.deleted, origin }) : t("settings.memoryCleared", { n: r.deleted }));
     });
 
   const gsConfigured = Boolean(googleSheets?.configured);
@@ -184,98 +186,105 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, dbProfil
 
   return (
     <PageFrame
-      label="Settings"
-      title="Settings"
-      lede="Defaults for new runs. Each run can change its models on the Scope step."
+      label={t("settings.title")}
+      title={t("settings.title")}
+      lede={t("settings.lede")}
       error={error}
       onDismissError={() => setError(null)}
-      bar={<BarNote>Changes save automatically.</BarNote>}
+      bar={<BarNote>{t("settings.autosave")}</BarNote>}
     >
-      <h2 className="h2 mt-0">Appearance</h2>
+      <h2 className="h2 mt-0">{t("settings.appearance")}</h2>
       <div className="rows">
         <div className="row">
-          <span className="t">Theme</span>
-          <Segmented label="Theme" options={[["system", "System"], ["light", "Light"], ["dark", "Dark"]] as const} value={theme} onChange={setTheme} />
+          <span className="t">{t("settings.theme")}</span>
+          <Segmented
+            label={t("settings.theme")}
+            options={[["system", t("settings.theme.system")], ["light", t("settings.theme.light")], ["dark", t("settings.theme.dark")]] as const}
+            value={theme}
+            onChange={setTheme}
+          />
+        </div>
+        <div className="row">
+          <span className="t">{t("common.language")}</span>
+          <LanguageSwitcher />
         </div>
       </div>
 
-      <h2 className="h2">Default models</h2>
-      <p className="hint">Used for new runs in this browser.</p>
-      {catalog && effectivePairing ? <ModelPairingPicker catalog={catalog} value={effectivePairing} onChange={setPairing} /> : <p className="hint">Loading providers…</p>}
+      <h2 className="h2">{t("settings.models")}</h2>
+      <p className="hint">{t("settings.modelsHint")}</p>
+      {catalog && effectivePairing ? <ModelPairingPicker catalog={catalog} value={effectivePairing} onChange={setPairing} /> : <p className="hint">{t("settings.loadingProviders")}</p>}
 
-      <h2 className="h2">Google Drive &amp; Sheets integration</h2>
-      <p className="hint">Export SIT scripts to Google Sheets and import test cases from Google Drive.</p>
+      <h2 className="h2">{t("settings.google")}</h2>
+      <p className="hint">{t("settings.googleHint")}</p>
       {googleJustConnected && !notice && (
         <div className="banner ok" role="status">
           <Icon name="check" />
-          <span>Google Drive connected.</span>
+          <span>{t("settings.googleConnected")}</span>
         </div>
       )}
       {gsNeedsImportScope && (
         <div className="banner warn" role="status">
           <Icon name="warn" />
           <span>
-            <b>Drive read permission missing.</b> Your existing Google OAuth token can export sheets, but needs read access to browse and import private Drive files (public links still work).
+            <b>{t("settings.driveScopeTitle")}</b> {t("settings.driveScopeBody")}
           </span>
         </div>
       )}
       <div className="rows">
         <div className="row">
           <div>
-            <span className="t">Google Drive status</span>
+            <span className="t">{t("settings.driveStatus")}</span>
             <span className="d">
-              Set <code>GOOGLE_OAUTH_CLIENT_SECRETS</code> or <code>GOOGLE_SERVICE_ACCOUNT_FILE</code> in backend <code>.env</code>.
+              {tr("settings.driveEnvSet", { a: <code>GOOGLE_OAUTH_CLIENT_SECRETS</code>, b: <code>GOOGLE_SERVICE_ACCOUNT_FILE</code>, env: <code>.env</code> })}
               <br />
-              Optionally set <code>GOOGLE_DRIVE_FOLDER_ID</code> to place exported spreadsheets in a specific Drive folder.
+              {tr("settings.driveEnvFolder", { c: <code>GOOGLE_DRIVE_FOLDER_ID</code> })}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {gsConnected ? (
               <Pill tone="ok" icon="check">
-                Connected ({gsMode === "service_account" ? "Service account" : "OAuth"})
+                {t("settings.connected", { mode: gsMode === "service_account" ? t("settings.serviceAccount") : "OAuth" })}
               </Pill>
             ) : gsConfigured ? (
               <Pill tone="warn" icon="warn">
-                Not connected
+                {t("settings.notConnected")}
               </Pill>
             ) : (
-              <Pill icon="minus">Not configured</Pill>
+              <Pill icon="minus">{t("common.notConfigured")}</Pill>
             )}
             {gsConfigured && !gsConnected && gsMode !== "service_account" && (
               <button type="button" className="ghost sm" disabled={busy !== null} onClick={() => void connectGoogle()}>
                 <Icon name="external" size={14} />
-                {busy === "google" ? "Connecting…" : "Connect Google Drive"}
+                {t(busy === "google" ? "settings.connecting" : "settings.connect")}
               </button>
             )}
             {gsNeedsImportScope && (
               <button type="button" className="ghost sm" disabled={busy !== null} onClick={() => void connectGoogle()}>
                 <Icon name="external" size={14} />
-                {busy === "google" ? "Reconnecting…" : "Reconnect for Drive import"}
+                {t(busy === "google" ? "settings.reconnecting" : "settings.reconnect")}
               </button>
             )}
             {gsConnected && gsMode === "oauth" && (
               <button type="button" className="ghost sm danger" disabled={busy !== null} onClick={() => void disconnectGoogle()}>
-                {busy === "google" ? "Disconnecting…" : "Disconnect"}
+                {t(busy === "google" ? "settings.disconnecting" : "settings.disconnect")}
               </button>
             )}
           </div>
         </div>
       </div>
 
-      <h2 className="h2">Database verification profiles</h2>
-      <p className="hint">
-        Read-only PostgreSQL and SQLite targets configured in backend <code>.env</code>. Credentials stay on the server and are never exposed.
-      </p>
+      <h2 className="h2">{t("settings.db")}</h2>
+      <p className="hint">{tr("settings.dbHint", { env: <code>.env</code> })}</p>
       <div className="rows">
         {dbProfiles.length === 0 ? (
           <div className="row">
             <div>
-              <span className="t">No database profiles configured</span>
+              <span className="t">{t("settings.dbNone")}</span>
               <span className="d">
-                Set <code>DB_PROFILES_JSON</code> or <code>DB_PROFILE_&lt;NAME&gt;_URL</code> in backend <code>.env</code>, or enter a transient read-only DSN on the Execute step.
+                {tr("settings.dbNoneHint", { a: <code>DB_PROFILES_JSON</code>, b: <code>DB_PROFILE_&lt;NAME&gt;_URL</code>, env: <code>.env</code> })}
               </span>
             </div>
-            <Pill icon="minus">Not configured</Pill>
+            <Pill icon="minus">{t("common.notConfigured")}</Pill>
           </div>
         ) : (
           dbProfiles.map((p) => (
@@ -290,16 +299,16 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, dbProfil
         )}
       </div>
 
-      <h2 className="h2">Site memory</h2>
-      <p className="hint">Learned UI adaptation notes per origin, shared across runs and refreshed automatically.</p>
+      <h2 className="h2">{t("settings.memory")}</h2>
+      <p className="hint">{t("settings.memoryHint")}</p>
       <div className="rows">
         {siteMemory.length === 0 ? (
           <div className="row">
             <div>
-              <span className="t">No learned site memory yet</span>
-              <span className="d">When the browser agent adapts to renamed labels or UI drift, notes are saved here per origin.</span>
+              <span className="t">{t("settings.memoryNone")}</span>
+              <span className="d">{t("settings.memoryNoneHint")}</span>
             </div>
-            <Pill icon="minus">Empty</Pill>
+            <Pill icon="minus">{t("settings.memoryEmpty")}</Pill>
           </div>
         ) : (
           <>
@@ -316,22 +325,22 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, dbProfil
                   </ul>
                 </div>
                 <button type="button" className="ghost sm danger" disabled={busy !== null} onClick={() => void clearMemory(group.origin)}>
-                  Clear
+                  {t("common.clear")}
                 </button>
               </div>
             ))}
             <div className="row">
-              <span className="d">{siteMemory.length} origin(s) stored</span>
+              <span className="d">{t("settings.memoryOrigins", { n: siteMemory.length })}</span>
               <button type="button" className="ghost sm danger" disabled={busy !== null} onClick={() => void clearMemory()}>
-                Clear all
+                {t("common.clearAll")}
               </button>
             </div>
           </>
         )}
       </div>
 
-      <h2 className="h2">Knowledge base</h2>
-      <p className="hint">Local search index · {qdrantPoints === null ? "unavailable" : `${qdrantPoints} chunks`}</p>
+      <h2 className="h2">{t("settings.kb")}</h2>
+      <p className="hint">{t("settings.kbIndex", { state: qdrantPoints === null ? t("settings.kbUnavailable") : t("settings.kbChunks", { n: qdrantPoints }) })}</p>
       {notice && (
         <div className="banner ok" role="status">
           <Icon name="check" />
@@ -351,20 +360,20 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, dbProfil
       <div className="rows">
         <div className="row">
           <div>
-            <span className="t">Demo specs</span>
-            <span className="d">Synthetic SwagLabs requirement corpus, generated locally if missing.</span>
+            <span className="t">{t("settings.demo")}</span>
+            <span className="d">{t("settings.demoHint")}</span>
           </div>
           <button type="button" className="ghost" disabled={busy !== null} onClick={() => void ingestDemo()}>
-            {busy === "ingest" ? "Indexing…" : "Index demo specs"}
+            {t(busy === "ingest" ? "settings.indexing" : "settings.indexDemo")}
           </button>
         </div>
         <form className="row stack" onSubmit={upload}>
           <div className="grid gap-3">
             <div>
               <label className="t" htmlFor="kb-file">
-                Upload a spec
+                {t("settings.uploadSpec")}
               </label>
-              <span className="d">PDF, Markdown, or text. Adds it to search.</span>
+              <span className="d">{t("settings.uploadHint")}</span>
             </div>
             <input
               ref={fileRef}
@@ -375,20 +384,20 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, dbProfil
               onChange={(e) => void loadFile(e)}
               className="text-[13.5px] text-mute"
             />
-            {busy === "pdf" && <p className="hint">Extracting Markdown from PDF…</p>}
+            {busy === "pdf" && <p className="hint">{t("settings.extracting")}</p>}
             {spec.content && (
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="grid gap-1 text-[13.5px] text-mute">
-                  Doc ID
+                  {t("settings.docId")}
                   <input className="field" required minLength={2} maxLength={64} value={spec.doc_id} onChange={(e) => setSpec({ ...spec, doc_id: e.target.value })} />
                 </label>
                 <label className="grid gap-1 text-[13.5px] text-mute">
-                  Title
+                  {t("settings.docTitle")}
                   <input className="field" required minLength={2} maxLength={200} value={spec.title} onChange={(e) => setSpec({ ...spec, title: e.target.value })} />
                 </label>
                 <div className="sm:col-span-2">
                   <button type="submit" className="ghost" disabled={busy !== null}>
-                    {busy === "upload" ? "Indexing…" : "Index this spec"}
+                    {t(busy === "upload" ? "settings.indexing" : "settings.indexSpec")}
                   </button>
                 </div>
               </div>
@@ -398,7 +407,7 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, dbProfil
         <form className="row stack" onSubmit={search}>
           <div className="grid gap-2">
             <label className="t" htmlFor="kb-q">
-              Search specs
+              {t("settings.searchSpecs")}
             </label>
             <div className="flex flex-wrap items-center gap-2">
               <input
@@ -407,19 +416,19 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, dbProfil
                 type="search"
                 required
                 minLength={2}
-                placeholder="e.g. checkout postal code validation"
+                placeholder={t("settings.searchPlaceholder")}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
-              <select className="pick" aria-label="Retrieval mode" value={mode} onChange={(e) => setMode(e.target.value as RetrievalMode)}>
+              <select className="pick" aria-label={t("settings.retrievalMode")} value={mode} onChange={(e) => setMode(e.target.value as RetrievalMode)}>
                 {MODES.map(([id, label]) => (
                   <option key={id} value={id}>
-                    {label}
+                    {t(label)}
                   </option>
                 ))}
               </select>
               <button type="submit" className="ghost" disabled={busy !== null}>
-                {busy === "search" ? "Searching…" : "Search"}
+                {t(busy === "search" ? "common.searching" : "common.search")}
               </button>
             </div>
           </div>
@@ -428,7 +437,7 @@ export default function Settings({ catalog, qdrantPoints, googleSheets, dbProfil
       {results && (
         <div className="mt-2">
           <p className="hint">
-            {results.chunks.length} result(s) ·{" "}
+            {t("settings.results", { n: results.chunks.length })} ·{" "}
             {Object.entries(results.latency_ms)
               .map(([k, v]) => `${k} ${v.toFixed(0)} ms`)
               .join(" · ")}

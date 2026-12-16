@@ -3,6 +3,7 @@
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import type { BrowserOutcome, ExportMeta, ModelPairing, RtmStatus, Severity, TokenUsage, Verdict } from "@/types/api";
 import { artifactUrl } from "@/lib/api";
+import { useI18n, type MessageKey } from "@/lib/i18n";
 
 // ---- Icons (16px, currentColor) ----
 
@@ -132,42 +133,45 @@ export function Pill({ tone = "", icon, children }: { tone?: Tone; icon?: IconNa
   );
 }
 
-const SEVERITY: Record<Severity, [Tone, IconName, string]> = {
-  critical: ["bad", "stop", "Critical"],
-  high: ["bad", "stop", "High"],
-  medium: ["warn", "warn", "Medium"],
-  low: ["", "minus", "Low"],
+const SEVERITY: Record<Severity, [Tone, IconName, MessageKey]> = {
+  critical: ["bad", "stop", "common.sev.critical"],
+  high: ["bad", "stop", "common.sev.high"],
+  medium: ["warn", "warn", "common.sev.medium"],
+  low: ["", "minus", "common.sev.low"],
 };
 export function SeverityBadge({ severity }: { severity: Severity }) {
-  const [t, i, l] = SEVERITY[severity] ?? ["", "minus", severity];
-  return <Pill tone={t} icon={i}>{l}</Pill>;
+  const { t } = useI18n();
+  const s = SEVERITY[severity];
+  return s ? <Pill tone={s[0]} icon={s[1]}>{t(s[2])}</Pill> : <Pill icon="minus">{severity}</Pill>;
 }
 
-const OUTCOME: Record<BrowserOutcome, [Tone, IconName, string]> = {
-  in_progress: ["acc", "spin", "Running"],
-  test_passed: ["ok", "check", "Passed"],
-  bug_detected: ["bad", "stop", "Failed"],
-  agent_blocked: ["warn", "warn", "Blocked"],
+const OUTCOME: Record<BrowserOutcome, [Tone, IconName, MessageKey]> = {
+  in_progress: ["acc", "spin", "common.status.running"],
+  test_passed: ["ok", "check", "common.status.passed"],
+  bug_detected: ["bad", "stop", "common.status.failed"],
+  agent_blocked: ["warn", "warn", "common.status.blocked"],
 };
 export function OutcomeBadge({ outcome, extra }: { outcome: BrowserOutcome; extra?: string }) {
-  const [t, i, l] = OUTCOME[outcome] ?? ["", "minus", outcome];
+  const { t } = useI18n();
+  const o = OUTCOME[outcome];
   return (
-    <Pill tone={t} icon={i}>
-      {l}
+    <Pill tone={o?.[0] ?? ""} icon={o?.[1] ?? "minus"}>
+      {o ? t(o[2]) : outcome}
       {extra}
     </Pill>
   );
 }
 
-const RTM: Record<RtmStatus, [Tone, IconName, string]> = {
-  PASSED: ["ok", "check", "Passed"],
-  FAILED: ["bad", "stop", "Failed"],
-  BLOCKED: ["warn", "warn", "Blocked"],
-  NOT_RUN: ["", "minus", "Not run"],
+const RTM: Record<RtmStatus, [Tone, IconName, MessageKey]> = {
+  PASSED: ["ok", "check", "common.status.passed"],
+  FAILED: ["bad", "stop", "common.status.failed"],
+  BLOCKED: ["warn", "warn", "common.status.blocked"],
+  NOT_RUN: ["", "minus", "common.status.notRun"],
 };
 export function RtmBadge({ status }: { status: RtmStatus }) {
-  const [t, i, l] = RTM[status] ?? ["", "minus", status];
-  return <Pill tone={t} icon={i}>{l}</Pill>;
+  const { t } = useI18n();
+  const r = RTM[status];
+  return r ? <Pill tone={r[0]} icon={r[1]}>{t(r[2])}</Pill> : <Pill icon="minus">{status}</Pill>;
 }
 
 export const VERDICT: Record<Verdict, { label: string; icon: IconName; tone: Tone }> = {
@@ -185,6 +189,7 @@ export function Segmented<T extends string>({
   value,
   onChange,
   disabled = [],
+  small = false,
 }: {
   label: string;
   options: ReadonlyArray<readonly [T, string]>;
@@ -192,6 +197,7 @@ export function Segmented<T extends string>({
   value: T | null;
   onChange: (v: T) => void;
   disabled?: ReadonlyArray<T>;
+  small?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const enabled = options.filter(([v]) => !disabled.includes(v)).map(([v]) => v);
@@ -205,7 +211,7 @@ export function Segmented<T extends string>({
     requestAnimationFrame(() => ref.current?.querySelector<HTMLElement>(`[data-v="${next}"]`)?.focus());
   };
   return (
-    <div className="seg" role="radiogroup" aria-label={label} ref={ref} onKeyDown={onKey}>
+    <div className={small ? "seg sm" : "seg"} role="radiogroup" aria-label={label} ref={ref} onKeyDown={onKey}>
       {options.map(([v, l]) => {
         const off = disabled.includes(v);
         const tabStop = v === value || (!options.some(([o]) => o === value) && v === enabled[0]);
@@ -232,6 +238,13 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
   return <button type="button" className="sw" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)} />;
 }
 
+/** EN | ID switch; compact for the topbar, full names in Settings. */
+export function LanguageSwitcher({ compact = false }: { compact?: boolean }) {
+  const { locale, setLocale, t } = useI18n();
+  const options = compact ? ([["en", "EN"], ["id", "ID"]] as const) : ([["en", "English"], ["id", "Bahasa Indonesia"]] as const);
+  return <Segmented label={t("common.language")} options={options} value={locale} onChange={setLocale} small={compact} />;
+}
+
 // ---- Page frame: content column + bottom action bar, both aligned to the same width ----
 
 export function PageFrame({
@@ -251,12 +264,14 @@ export function PageFrame({
   onDismissError?: () => void;
   children: ReactNode;
 }) {
+  const { t } = useI18n();
   const h1 = useRef<HTMLHeadingElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  // Mount only: pages remount per route, and a language switch renames the title without moving focus.
   useEffect(() => {
     scroller.current?.scrollTo({ top: 0 });
     h1.current?.focus({ preventScroll: true });
-  }, [title]);
+  }, []);
   return (
     <>
       <div className="flex-1 overflow-y-auto" ref={scroller}>
@@ -271,7 +286,7 @@ export function PageFrame({
               <Icon name="stop" />
               <span className="flex-1 whitespace-pre-wrap">{error}</span>
               {onDismissError && (
-                <button type="button" className="icon-btn" onClick={onDismissError} aria-label="Dismiss error">
+                <button type="button" className="icon-btn" onClick={onDismissError} aria-label={t("common.dismissError")}>
                   <Icon name="x" />
                 </button>
               )}
@@ -300,8 +315,9 @@ export function BarNote({ id, children }: { id?: string; children?: ReactNode })
 
 /** Annotated WebP evidence served by the backend artifact route. */
 export function Screenshot({ path, alt, className }: { path: string | null; alt: string; className?: string }) {
+  const { t } = useI18n();
   const src = artifactUrl(path);
-  if (!src) return <div className={`shot shot-empty ${className ?? ""}`}>No screenshot</div>;
+  if (!src) return <div className={`shot shot-empty ${className ?? ""}`}>{t("common.noScreenshot")}</div>;
   // eslint-disable-next-line @next/next/no-img-element -- local API-served artifact, no optimization needed
   return <img src={src} alt={alt} loading="lazy" className={className ?? "shot"} />;
 }

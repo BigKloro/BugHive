@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { HealthResponse, RunSummary } from "@/types/api";
 import { Icon } from "@/components/ui";
+import { useI18n, type MessageKey } from "@/lib/i18n";
 
 export interface StepNavItem {
   n: number;
@@ -27,32 +28,33 @@ interface Props {
   onLocked: (why: string) => void;
 }
 
-function runLabel(r: RunSummary, live?: "generate" | "execute"): [string, boolean] {
-  if (live === "generate" || r.status === "generating") return ["Generating…", true];
-  if (live === "execute" || r.status === "executing") return ["Running…", true];
-  if (r.verdict) return ["Signed off", false];
-  if (r.passed_count + r.failed_count + r.blocked_count > 0) return ["Tested", false];
-  if (r.test_case_count > 0) return ["Review", false];
-  return ["Draft", false];
+function runLabel(r: RunSummary, live?: "generate" | "execute"): [MessageKey, boolean] {
+  if (live === "generate" || r.status === "generating") return ["shell.runStatus.generating", true];
+  if (live === "execute" || r.status === "executing") return ["shell.runStatus.running", true];
+  if (r.verdict) return ["shell.runStatus.signedOff", false];
+  if (r.passed_count + r.failed_count + r.blocked_count > 0) return ["shell.runStatus.tested", false];
+  if (r.test_case_count > 0) return ["shell.runStatus.review", false];
+  return ["shell.runStatus.draft", false];
 }
 
 const HEALTH_HINT = {
-  claude_code: ["claude", "Claude Code is installed.", "claude was not found on PATH. Install Claude Code, run claude once to log in, then restart BugHive."],
-  agy: ["agy", "Antigravity CLI is installed.", "agy was not found on PATH. Install the Antigravity CLI, run agy login, then restart BugHive."],
+  claude_code: ["claude", "shell.health.claudeOk", "shell.health.claudeMissing"],
+  agy: ["agy", "shell.health.agyOk", "shell.health.agyMissing"],
 } as const;
 
 export default function Sidebar({ runs, runId, runTitle, step, steps, liveRuns, page, health, offline, open, inert, onLocked }: Props) {
+  const { t } = useI18n();
   const [hint, setHint] = useState<string | null>(null);
 
   const healthItems: { key: string; label: string; ok: boolean; text: string }[] = offline
-    ? [{ key: "backend", label: "backend", ok: false, text: "Backend unreachable. Start it with ./start.ps1, then reload." }]
+    ? [{ key: "backend", label: "backend", ok: false, text: t("shell.health.backendDown") }]
     : health
       ? [
           ...(["claude_code", "agy"] as const).map((k) => ({
             key: k,
             label: HEALTH_HINT[k][0],
             ok: health.providers[k],
-            text: health.providers[k] ? HEALTH_HINT[k][1] : HEALTH_HINT[k][2],
+            text: t(health.providers[k] ? HEALTH_HINT[k][1] : HEALTH_HINT[k][2]),
           })),
           {
             key: "qdrant",
@@ -60,15 +62,15 @@ export default function Sidebar({ runs, runId, runTitle, step, steps, liveRuns, 
             ok: health.qdrant_points !== null,
             text:
               health.qdrant_points === null
-                ? "Local search index is locked or missing. Close other BugHive backends, then index specs in Settings."
-                : `Local search index ready · ${health.qdrant_points} chunks.`,
+                ? t("shell.health.qdrantDown")
+                : t("shell.health.qdrantOk", { n: health.qdrant_points }),
           },
         ]
       : [];
   const hintItem = healthItems.find((h) => h.key === hint);
 
   return (
-    <aside id="sidebar" className={`side ${open ? "open" : ""}`} aria-label="Sidebar" inert={inert}>
+    <aside id="sidebar" className={`side ${open ? "open" : ""}`} aria-label={t("shell.sidebar")} inert={inert}>
       <div className="flex items-center gap-2.5 px-2.5 pb-3 pt-1 text-[15px] font-semibold">
         <svg width="22" height="16" viewBox="0 0 16 10" shapeRendering="crispEdges" aria-hidden="true">
           <g fill="var(--faint)">
@@ -93,22 +95,22 @@ export default function Sidebar({ runs, runId, runTitle, step, steps, liveRuns, 
         <span className="text-acc">
           <Icon name="plus" />
         </span>
-        New run
+        {t("shell.newRun")}
       </a>
 
       <nav aria-labelledby="runs-h" className="flex min-h-0 flex-col">
         <h2 className="grp" id="runs-h">
-          Runs
+          {t("shell.runs")}
         </h2>
         <div className="runs">
-          {runs.length === 0 && <p className="px-2.5 text-[13px] text-faint">No runs yet.</p>}
+          {runs.length === 0 && <p className="px-2.5 text-[13px] text-faint">{t("shell.noRuns")}</p>}
           {runs.map((r) => {
             const [label, live] = runLabel(r, liveRuns[r.id]);
             return (
               <a key={r.id} href={`#/run/${r.id}`} className="nav" aria-current={r.id === runId && page === "run" ? "page" : undefined}>
                 <span className={`dot ${live ? "live" : ""}`} aria-hidden="true" />
                 <span className="truncate">{r.title}</span>
-                <span className={`sub ${live ? "live" : ""}`}>{label}</span>
+                <span className={`sub ${live ? "live" : ""}`}>{t(label)}</span>
               </a>
             );
           })}
@@ -133,7 +135,7 @@ export default function Sidebar({ runs, runId, runTitle, step, steps, liveRuns, 
               if (s.state === "locked") {
                 return (
                   <div key={s.n}>
-                    <button type="button" className="nav" aria-disabled="true" aria-describedby={`why-${s.n}`} onClick={() => onLocked(s.why ?? "Locked")}>
+                    <button type="button" className="nav" aria-disabled="true" aria-describedby={`why-${s.n}`} onClick={() => onLocked(s.why ?? t("shell.locked"))}>
                       {num}
                       {s.label}
                       <span className="sub">
@@ -150,7 +152,7 @@ export default function Sidebar({ runs, runId, runTitle, step, steps, liveRuns, 
                 <a key={s.n} href={`#/run/${runId}/${s.n}`} className="nav" aria-current={current ? "step" : undefined}>
                   {num}
                   {s.label}
-                  {s.state === "done" && <span className="sr">, done</span>}
+                  {s.state === "done" && <span className="sr">{t("shell.done")}</span>}
                 </a>
               );
             })}
@@ -162,10 +164,10 @@ export default function Sidebar({ runs, runId, runTitle, step, steps, liveRuns, 
         <div className="sep" />
         <a href="#/settings" className="nav" aria-current={page === "settings" ? "page" : undefined}>
           <Icon name="gear" />
-          Settings
+          {t("shell.settings")}
         </a>
         <div className="flex flex-wrap gap-1 px-1.5 py-1">
-          {!health && !offline && <span className="px-2 text-[13px] text-faint">Checking services…</span>}
+          {!health && !offline && <span className="px-2 text-[13px] text-faint">{t("shell.checking")}</span>}
           {healthItems.map((h) => (
             <button
               key={h.key}
@@ -173,7 +175,7 @@ export default function Sidebar({ runs, runId, runTitle, step, steps, liveRuns, 
               className={`hb ${h.ok ? "" : "off"}`}
               aria-expanded={hint === h.key}
               aria-controls="health-hint"
-              aria-label={`${h.label}: ${h.ok ? "ready" : "not available"}`}
+              aria-label={`${h.label}: ${t(h.ok ? "shell.health.ready" : "shell.health.unavailable")}`}
               onClick={() => setHint(hint === h.key ? null : h.key)}
             >
               <i aria-hidden="true" />
