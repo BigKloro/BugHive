@@ -16,6 +16,7 @@ import {
   VERDICT,
 } from "@/components/ui";
 import { prefs } from "@/components/ui";
+import { plural, useI18n, type MessageKey } from "@/lib/i18n";
 
 interface Props {
   run: Run;
@@ -28,11 +29,11 @@ interface Props {
   evidenceHref: (testId: string) => string | null;
 }
 
-const PHASE_LABEL: Record<UsagePhase, string> = {
-  generate: "Test generation",
-  flow_analysis: "Flow analysis",
-  execute: "Execution",
-  signoff: "Sign-off summary",
+const PHASE_LABEL: Record<UsagePhase, MessageKey> = {
+  generate: "signoff.phase.generate",
+  flow_analysis: "signoff.phase.flowAnalysis",
+  execute: "signoff.phase.execute",
+  signoff: "signoff.phase.signoff",
 };
 
 function fmtCost(usd: number): string {
@@ -41,6 +42,7 @@ function fmtCost(usd: number): string {
 
 /** Per-run LLM spend: one row per phase plus the five costliest tests (aggregates only, any scope size). */
 function ModelUsage({ run }: { run: Run }) {
+  const { t } = useI18n();
   const phases = (Object.keys(PHASE_LABEL) as UsagePhase[])
     .map((p) => [p, run.token_usage?.[p]] as const)
     .filter((row): row is readonly [UsagePhase, TokenUsage] => (row[1]?.calls ?? 0) > 0);
@@ -62,27 +64,24 @@ function ModelUsage({ run }: { run: Run }) {
   return (
     <section aria-labelledby="usage-h">
       <h2 className="h2" id="usage-h">
-        Model usage
+        {t("signoff.usage.title")}
       </h2>
-      <p className="hint">
-        Tokens include cache reads. Cost is the API-equivalent figure the CLI reports; on a subscription it counts
-        against plan limits instead. Reruns add to the totals.
-      </p>
+      <p className="hint">{t("signoff.usage.hint")}</p>
       <div className="relative overflow-x-auto">
         <table className="tbl">
           <thead>
             <tr>
-              <th>Phase</th>
-              <th>Calls</th>
-              <th>Tokens</th>
-              <th>Output</th>
-              <th>Cost</th>
+              <th>{t("signoff.usage.phase")}</th>
+              <th>{t("signoff.usage.calls")}</th>
+              <th>{t("signoff.usage.tokens")}</th>
+              <th>{t("signoff.usage.output")}</th>
+              <th>{t("signoff.usage.cost")}</th>
             </tr>
           </thead>
           <tbody>
             {phases.map(([p, u]) => (
               <tr key={p}>
-                <td>{PHASE_LABEL[p]}</td>
+                <td>{t(PHASE_LABEL[p])}</td>
                 <td className="mono">{u.calls}</td>
                 <td className="mono">{fmtTokens(usageTokens(u))}</td>
                 <td className="mono">{fmtTokens(u.output_tokens)}</td>
@@ -90,7 +89,7 @@ function ModelUsage({ run }: { run: Run }) {
               </tr>
             ))}
             <tr>
-              <th scope="row">Total</th>
+              <th scope="row">{t("signoff.usage.total")}</th>
               <td className="mono">{total.calls}</td>
               <td className="mono">{fmtTokens(total.tokens)}</td>
               <td className="mono">{fmtTokens(total.output)}</td>
@@ -101,15 +100,15 @@ function ModelUsage({ run }: { run: Run }) {
       </div>
       {costliest.length > 0 && (
         <>
-          <h3 className="mt-4 font-medium">Costliest tests</h3>
+          <h3 className="mt-4 font-medium">{t("signoff.usage.costliest")}</h3>
           <div className="relative overflow-x-auto">
             <table className="tbl">
               <thead>
                 <tr>
-                  <th>Test</th>
-                  <th>Calls</th>
-                  <th>Tokens</th>
-                  <th>Steps</th>
+                  <th>{t("signoff.col.test")}</th>
+                  <th>{t("signoff.usage.calls")}</th>
+                  <th>{t("signoff.usage.tokens")}</th>
+                  <th>{t("signoff.usage.steps")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -135,8 +134,9 @@ function ModelUsage({ run }: { run: Run }) {
 }
 
 export default function Signoff({ run, googleSheets, busy, error, onDismissError, onGenerate, evidenceHref }: Props) {
+  const { t, tr, locale, intlLocale } = useI18n();
   const r = run.signoff;
-  const [note, setNote] = useState<string | null>(null);
+  const [note, setNote] = useState<MessageKey | null>(null);
   const [meta, setMeta] = useState<ExportMeta>(() => prefs.exportMeta(run.title));
   const [screenshotMode, setScreenshotMode] = useState<"all" | "key">("all");
   const [exporting, setExporting] = useState<string | null>(null);
@@ -151,7 +151,7 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
     [],
   );
 
-  const flash = (msg: string) => {
+  const flash = (msg: MessageKey) => {
     setNote(msg);
     if (noteTimer.current) clearTimeout(noteTimer.current);
     noteTimer.current = setTimeout(() => setNote(null), 2500);
@@ -173,9 +173,9 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
     if (!r) return;
     try {
       await navigator.clipboard.writeText(r.markdown_report);
-      flash("Copied!");
+      flash("signoff.copied");
     } catch {
-      flash("Copy was blocked by the browser. Use Download instead.");
+      flash("signoff.copyBlocked");
     }
   };
 
@@ -233,9 +233,9 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
 
   return (
     <PageFrame
-      label="Step 5 of 5"
+      label={t("common.stepOf", { n: 5 })}
       title="Sign-off"
-      lede="The verdict and traceability are computed from execution records. Only the summary text is written by the model."
+      lede={t("signoff.lede")}
       error={error || exportError}
       onDismissError={() => {
         onDismissError();
@@ -246,28 +246,34 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
           <>
             <BarNote>
               {note ? (
-                <span className={note === "Copied!" ? "saved" : "text-warn"}>
-                  {note === "Copied!" && <Icon name="check" />} {note}
+                <span className={note === "signoff.copied" ? "saved" : "text-warn"}>
+                  {note === "signoff.copied" && <Icon name="check" />} {t(note)}
                 </span>
               ) : (
-                "Paste-ready for Slack, Jira or Confluence."
+                t("signoff.pasteReady")
               )}
             </BarNote>
             <button type="button" className="ghost" disabled={busy} onClick={onGenerate}>
-              {busy ? "Regenerating…" : "Regenerate"}
+              {busy ? t("signoff.regenerating") : t("signoff.regenerate")}
             </button>
             <button type="button" className="ghost" onClick={downloadLocalMd}>
-              Download .md
+              {t("signoff.downloadMd")}
             </button>
             <button type="button" className="primary" onClick={() => void copy()}>
-              Copy Markdown
+              {t("signoff.copyMarkdown")}
             </button>
           </>
         ) : (
           <>
-            <BarNote>{busy ? "Computing verdict and writing the summary…" : `${run.executions.length} execution records ready.`}</BarNote>
+            <BarNote>
+              {busy
+                ? t("signoff.computing")
+                : t(plural(locale, run.executions.length, "signoff.recordsReadyOne", "signoff.recordsReady"), {
+                    count: run.executions.length,
+                  })}
+            </BarNote>
             <button type="button" className="primary" disabled={busy} onClick={onGenerate}>
-              {busy ? "Generating…" : "Generate sign-off"}
+              {busy ? t("signoff.generating") : t("signoff.generate")}
             </button>
           </>
         )
@@ -276,14 +282,14 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
       {!r || !v ? (
         <div className="empty">
           <Icon name="clock" />
-          <span>No sign-off yet. Generate it to get the verdict, defect log and traceability matrix.</span>
+          <span>{t("signoff.empty")}</span>
         </div>
       ) : (
         <>
           {run.status !== "signed_off" && (
             <div className="banner info" role="status">
               <Icon name="sparkle" />
-              <span>Pre-generated after execution — review or click Regenerate</span>
+              <span>{t("signoff.preGenerated")}</span>
             </div>
           )}
 
@@ -296,23 +302,28 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
           </div>
           <div className="stats">
             <div>
-              <strong>{r.counts.executed}</strong>Executed
+              <strong>{r.counts.executed}</strong>
+              {t("signoff.stat.executed")}
             </div>
             <div>
-              <strong>{r.counts.passed}</strong>Passed
+              <strong>{r.counts.passed}</strong>
+              {t("common.status.passed")}
             </div>
             <div>
-              <strong>{r.counts.failed}</strong>Failed
+              <strong>{r.counts.failed}</strong>
+              {t("common.status.failed")}
             </div>
             <div>
-              <strong>{r.counts.blocked}</strong>Blocked
+              <strong>{r.counts.blocked}</strong>
+              {t("common.status.blocked")}
             </div>
             <div>
-              <strong>{Math.round(r.counts.pass_rate)}%</strong>Pass rate
+              <strong>{Math.round(r.counts.pass_rate)}%</strong>
+              {t("signoff.stat.passRate")}
             </div>
           </div>
 
-          <h2 className="h2">Summary</h2>
+          <h2 className="h2">{t("signoff.summary")}</h2>
           <ul className="m-0 list-disc pl-5">
             {r.executive_summary.map((s, i) => (
               <li key={i} className="my-1.5">
@@ -322,19 +333,19 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
           </ul>
           {r.release_recommendation_note && <p className="hint mt-3">{r.release_recommendation_note}</p>}
 
-          <h2 className="h2">Defect log</h2>
+          <h2 className="h2">{t("signoff.defectLog")}</h2>
           {r.defects.length === 0 && r.coverage_gaps.length === 0 ? (
-            <p className="hint">No defects and no coverage gaps.</p>
+            <p className="hint">{t("signoff.noDefects")}</p>
           ) : (
             <div className="relative overflow-x-auto">
               <table className="tbl">
                 <thead>
                   <tr>
-                    <th>Severity</th>
-                    <th>Test</th>
-                    <th>What happened</th>
+                    <th>{t("signoff.col.severity")}</th>
+                    <th>{t("signoff.col.test")}</th>
+                    <th>{t("signoff.col.whatHappened")}</th>
                     <th>
-                      <span className="sr">Evidence</span>
+                      <span className="sr">{t("signoff.col.evidence")}</span>
                     </th>
                   </tr>
                 </thead>
@@ -357,14 +368,14 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
                         <td>
                           <span className={`pill ${row.kind === "Failed" ? "bad" : "warn"}`}>
                             <Icon name={row.kind === "Failed" ? "stop" : "warn"} size={14} />
-                            {row.kind === "Failed" ? "Failed" : "Coverage gap"}
+                            {row.kind === "Failed" ? t("common.status.failed") : t("signoff.coverageGap")}
                           </span>
                           <div className="mt-1 text-[13.5px] text-mute">{row.reason}</div>
                         </td>
                         <td>
                           {href && (
                             <a className="ghost sm" href={href}>
-                              View evidence
+                              {t("signoff.viewEvidence")}
                             </a>
                           )}
                         </td>
@@ -376,14 +387,14 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
             </div>
           )}
 
-          <h2 className="h2">Traceability</h2>
+          <h2 className="h2">{t("signoff.traceability")}</h2>
           <div className="relative overflow-x-auto">
             <table className="tbl">
               <thead>
                 <tr>
-                  <th>Requirement</th>
-                  <th>Tests</th>
-                  <th>Status</th>
+                  <th>{t("signoff.col.requirement")}</th>
+                  <th>{t("signoff.col.tests")}</th>
+                  <th>{t("signoff.col.status")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -404,7 +415,10 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
             </table>
           </div>
           <p className="hint mt-6">
-            Generated {new Date(r.generated_at).toLocaleString()} · {r.llm_used ? "summary written by the model" : "deterministic fallback summary"}
+            {t("signoff.generatedAt", {
+              date: new Date(r.generated_at).toLocaleString(intlLocale),
+              source: r.llm_used ? t("signoff.byModel") : t("signoff.fallback"),
+            })}
           </p>
         </>
       )}
@@ -414,18 +428,18 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
       {(r || run.executions.length > 0) && (
         <section aria-labelledby="deliv-h">
           <h2 className="h2" id="deliv-h">
-            Exports &amp; Deliverables
+            {t("signoff.deliv.title")}
           </h2>
-          <p className="hint">Export the SIT workbook, sign-off report, or screenshot evidence pack.</p>
+          <p className="hint">{t("signoff.deliv.hint")}</p>
 
           <details className="mb-3">
             <summary className="flex min-h-9 cursor-pointer items-center font-medium text-acc">
-              Document metadata &amp; screenshot detail
+              {t("signoff.meta.summary")}
             </summary>
             <div className="rows mt-1">
               <div className="row">
                 <label className="t" htmlFor="ex-proj-name">
-                  Project name
+                  {t("signoff.meta.projectName")}
                 </label>
                 <input
                   id="ex-proj-name"
@@ -437,36 +451,41 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
               </div>
               <div className="row">
                 <label className="t" htmlFor="ex-proj-no">
-                  Project no
+                  {t("signoff.meta.projectNo")}
                 </label>
                 <input
                   id="ex-proj-no"
                   className="field sm:w-80"
-                  placeholder="e.g. PRJ-2026-01"
+                  placeholder={t("signoff.meta.projectNoPh")}
                   value={meta.project_no}
                   onChange={(e) => updateMeta({ project_no: e.target.value })}
                 />
               </div>
               <div className="row">
                 <label className="t" htmlFor="ex-created-by">
-                  Created by
+                  {t("signoff.meta.createdBy")}
                 </label>
                 <input
                   id="ex-created-by"
                   className="field sm:w-80"
-                  placeholder="e.g. QA Team"
+                  placeholder={t("signoff.meta.createdByPh")}
                   value={meta.created_by}
                   onChange={(e) => updateMeta({ created_by: e.target.value })}
                 />
               </div>
               <div className="row">
                 <div>
-                  <span className="t">Screenshot detail</span>
-                  <span className="d">Controls how many step screenshots are embedded in Result Documentation.</span>
+                  <span className="t">{t("signoff.meta.shotDetail")}</span>
+                  <span className="d">{t("signoff.meta.shotDetailHint")}</span>
                 </div>
                 <Segmented
-                  label="Screenshot detail"
-                  options={[["all", "All steps"], ["key", "Final only"]] as const}
+                  label={t("signoff.meta.shotDetail")}
+                  options={
+                    [
+                      ["all", t("signoff.meta.allSteps")],
+                      ["key", t("signoff.meta.finalOnly")],
+                    ] as const
+                  }
                   value={screenshotMode}
                   onChange={setScreenshotMode}
                 />
@@ -477,21 +496,23 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
           <div className="rows">
             <div className="deliv-row">
               <div>
-                <span className="t">SIT Test Script (4-sheet template)</span>
-                <span className="d">RTM, Test Script, Defect List, and Notes.</span>
+                <span className="t">{t("signoff.script.title")}</span>
+                <span className="d">{t("signoff.script.desc")}</span>
                 {!gsConnected && (
                   <div className="mt-1 text-[13px] text-mute">
-                    Google Sheets not connected —{" "}
-                    <a href="#/settings" className="text-acc underline">
-                      connect in Settings
-                    </a>
-                    .
+                    {tr("signoff.gs.notConnected", {
+                      link: (
+                        <a href="#/settings" className="text-acc underline">
+                          {t("signoff.gs.connectLink")}
+                        </a>
+                      ),
+                    })}
                   </div>
                 )}
                 {sheetLink && (
                   <div className="mt-1.5">
                     <a href={sheetLink.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[13.5px] font-medium text-acc underline">
-                      <Icon name="external" size={14} /> Open &ldquo;{sheetLink.title}&rdquo; in Google Sheets
+                      <Icon name="external" size={14} /> {t("signoff.gs.open", { title: sheetLink.title })}
                     </a>
                   </div>
                 )}
@@ -504,7 +525,7 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
                   onClick={() => void exportGoogleSheets()}
                 >
                   <Icon name="external" size={14} />
-                  {exporting === "gsheets" ? "Uploading…" : "Export to Google Sheets"}
+                  {exporting === "gsheets" ? t("signoff.uploading") : t("signoff.gs.export")}
                 </button>
                 <button
                   type="button"
@@ -513,7 +534,7 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
                   onClick={() => void exportSheet("xlsx")}
                 >
                   <Icon name="sheet" size={14} />
-                  {exporting === "sheet:xlsx" ? "Exporting…" : "Download .xlsx"}
+                  {exporting === "sheet:xlsx" ? t("signoff.exporting") : t("signoff.downloadXlsx")}
                 </button>
                 <button
                   type="button"
@@ -522,19 +543,19 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
                   onClick={() => void exportSheet("csv")}
                 >
                   <Icon name="download" size={14} />
-                  {exporting === "sheet:csv" ? "Exporting…" : "Download .csv"}
+                  {exporting === "sheet:csv" ? t("signoff.exporting") : t("signoff.downloadCsv")}
                 </button>
               </div>
             </div>
 
             <div className="deliv-row">
               <div>
-                <span className="t">SIT Sign-Off Summary</span>
-                <span className="d">Verdict, KPI summary, RTM, defects, and approval block.</span>
+                <span className="t">{t("signoff.report.title")}</span>
+                <span className="d">{t("signoff.report.desc")}</span>
               </div>
               <div className="deliv-actions">
                 <button type="button" className="ghost sm" disabled={!r} onClick={() => void copy()}>
-                  <Icon name="copy" size={14} /> Copy Markdown
+                  <Icon name="copy" size={14} /> {t("signoff.copyMarkdown")}
                 </button>
                 <button
                   type="button"
@@ -543,7 +564,7 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
                   onClick={() => void exportSignoff("pdf")}
                 >
                   <Icon name="doc" size={14} />
-                  {exporting === "signoff:pdf" ? "Rendering…" : "Download .pdf"}
+                  {exporting === "signoff:pdf" ? t("signoff.rendering") : t("signoff.downloadPdf")}
                 </button>
                 <button
                   type="button"
@@ -552,7 +573,7 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
                   onClick={() => void exportSignoff("docx")}
                 >
                   <Icon name="doc" size={14} />
-                  {exporting === "signoff:docx" ? "Rendering…" : "Download .docx"}
+                  {exporting === "signoff:docx" ? t("signoff.rendering") : t("signoff.downloadDocx")}
                 </button>
                 <button
                   type="button"
@@ -561,15 +582,15 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
                   onClick={() => void exportSignoff("md")}
                 >
                   <Icon name="download" size={14} />
-                  {exporting === "signoff:md" ? "Rendering…" : "Download .md"}
+                  {exporting === "signoff:md" ? t("signoff.rendering") : t("signoff.downloadMd")}
                 </button>
               </div>
             </div>
 
             <div className="deliv-row">
               <div>
-                <span className="t">SIT Result Documentation (with Screenshots)</span>
-                <span className="d">Step-by-step browser trajectory and annotated screenshots per test case.</span>
+                <span className="t">{t("signoff.evidence.title")}</span>
+                <span className="d">{t("signoff.evidence.desc")}</span>
               </div>
               <div className="deliv-actions">
                 <button
@@ -579,7 +600,7 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
                   onClick={() => void exportEvidence("docx")}
                 >
                   <Icon name="doc" size={14} />
-                  {exporting === "evidence:docx" ? "Rendering…" : "Download .docx"}
+                  {exporting === "evidence:docx" ? t("signoff.rendering") : t("signoff.downloadDocx")}
                 </button>
                 <button
                   type="button"
@@ -588,7 +609,7 @@ export default function Signoff({ run, googleSheets, busy, error, onDismissError
                   onClick={() => void exportEvidence("pdf")}
                 >
                   <Icon name="doc" size={14} />
-                  {exporting === "evidence:pdf" ? "Rendering…" : "Download .pdf"}
+                  {exporting === "evidence:pdf" ? t("signoff.rendering") : t("signoff.downloadPdf")}
                 </button>
               </div>
             </div>

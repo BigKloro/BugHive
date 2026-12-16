@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import type { AgentStatus } from "@/types/api";
 import type { AgentCard, HiveEvent } from "@/lib/swarm";
+import { useI18n, type MessageKey, type Translate } from "@/lib/i18n";
 
 type HiveKey = "waiting" | "working" | "done" | "failed";
 interface Point {
@@ -17,12 +18,12 @@ const FLIGHT_MS = 800;
 const PLAY_MS = 1200;
 const rad = (d: number) => (d * Math.PI) / 180;
 
-const HIVES: ReadonlyArray<{ key: HiveKey; label: string; at: Point }> = (
+const HIVES: ReadonlyArray<{ key: HiveKey; label: MessageKey; at: Point }> = (
   [
-    ["waiting", "Waiting", 210],
-    ["working", "Working", 330],
-    ["done", "Done", 30],
-    ["failed", "Failed", 150],
+    ["waiting", "common.agent.waiting", 210],
+    ["working", "common.agent.working", 330],
+    ["done", "common.agent.done", 30],
+    ["failed", "common.agent.failed", 150],
   ] as const
 ).map(([key, label, angle]) => ({ key, label, at: { x: DIST * Math.cos(rad(angle)), y: DIST * Math.sin(rad(angle)) } }));
 
@@ -168,10 +169,10 @@ class ArcLayer {
 }
 
 const reducedMotion = () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-const clock = (ts: string) => new Date(ts).toLocaleTimeString();
-function offset(ts: string, start: string): string {
+const clock = (ts: string, intlLocale: string) => new Date(ts).toLocaleTimeString(intlLocale);
+function offset(t: Translate, ts: string, start: string): string {
   const s = Math.max(0, Math.round((Date.parse(ts) - Date.parse(start)) / 1000));
-  return Number.isFinite(s) ? `+${Math.floor(s / 60)}m ${s % 60}s` : "";
+  return Number.isFinite(s) ? t("hive.offset", { m: Math.floor(s / 60), s: s % 60 }) : "";
 }
 
 function lastMessageAt(timeline: HiveEvent[], idx: number) {
@@ -191,6 +192,7 @@ function Icon({ d, fill = false }: { d: string; fill?: boolean }) {
 }
 
 export default function Hive({ roster, timeline, runTitle }: { roster: AgentCard[]; timeline: HiveEvent[]; runTitle?: string }) {
+  const { t, tr, intlLocale } = useI18n();
   const n = timeline.length;
   const [cursor, setCursor] = useState<number | null>(null); // null = follow live events
   const [playing, setPlaying] = useState(false);
@@ -303,16 +305,16 @@ export default function Hive({ roster, timeline, runTitle }: { roster: AgentCard
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-1">
-        <button type="button" className="hive-btn" aria-label="First event" disabled={n === 0} onClick={() => go(0)}>
+        <button type="button" className="hive-btn" aria-label={t("hive.firstEvent")} disabled={n === 0} onClick={() => go(0)}>
           <Icon d="M3 3v10M13 3 6 8l7 5z" fill />
         </button>
-        <button type="button" className="hive-btn" aria-label="Previous event" disabled={idx <= 0} onClick={() => go(idx - 1)}>
+        <button type="button" className="hive-btn" aria-label={t("hive.prevEvent")} disabled={idx <= 0} onClick={() => go(idx - 1)}>
           <Icon d="M10 3 5 8l5 5" />
         </button>
         <button
           type="button"
           className={`hive-btn ${isPlaying ? "bg-hover" : ""}`}
-          aria-label={isPlaying ? "Pause replay" : "Play replay"}
+          aria-label={t(isPlaying ? "hive.pauseReplay" : "hive.playReplay")}
           disabled={n < 2}
           onClick={() => {
             if (isPlaying) return setPlaying(false);
@@ -322,12 +324,12 @@ export default function Hive({ roster, timeline, runTitle }: { roster: AgentCard
         >
           <Icon d={isPlaying ? "M4 3h3v10H4zM9 3h3v10H9z" : "M4 2.5v11L13 8z"} fill />
         </button>
-        <button type="button" className="hive-btn" aria-label="Next event" disabled={cursor === null} onClick={() => go(idx + 1)}>
+        <button type="button" className="hive-btn" aria-label={t("hive.nextEvent")} disabled={cursor === null} onClick={() => go(idx + 1)}>
           <Icon d="m6 3 5 5-5 5" />
         </button>
         <input
           type="range"
-          aria-label="Replay position"
+          aria-label={t("hive.replayPosition")}
           className="mx-2 min-w-40 flex-1 accent-[var(--acc)]"
           min={0}
           max={Math.max(0, n - 1)}
@@ -341,28 +343,32 @@ export default function Hive({ roster, timeline, runTitle }: { roster: AgentCard
           className={`flex items-center gap-1.5 rounded px-2 py-1 text-xs ${cursor === null ? "text-ink" : "text-faint hover:text-mute"}`}
         >
           <span className={`h-1.5 w-1.5 rounded-full ${cursor === null ? "bg-ok shadow-[0_0_0_3px_rgba(52,211,153,.2)]" : "bg-faint"}`} />
-          Live
+          {t("hive.live")}
         </button>
       </div>
       <p className="text-xs text-faint">
         {current ? (
-          <>
-            <span className="text-ink">{idx + 1}</span> of {n} · #{idx + 1} at {clock(current.data.timestamp)} ({offset(current.data.timestamp, timeline[0].data.timestamp)})
-          </>
+          tr("hive.position", {
+            n: <span className="text-ink">{idx + 1}</span>,
+            total: n,
+            index: idx + 1,
+            time: clock(current.data.timestamp, intlLocale),
+            offset: offset(t, current.data.timestamp, timeline[0].data.timestamp),
+          })
         ) : (
-          "No swarm events yet. Generate test cases to wake the hive."
+          t("hive.noEvents")
         )}
       </p>
 
       <div className="relative overflow-x-auto">
-        <svg ref={svgRef} viewBox="-385 -268 770 536" className="hive-svg" role="img" aria-label="Agent hive: bees grouped by status">
+        <svg ref={svgRef} viewBox="-385 -268 770 536" className="hive-svg" role="img" aria-label={t("hive.svgLabel")}>
           {HIVES.map((h) => {
             const c = layout.counts[h.key];
             return (
               <g key={h.key}>
                 <path className={`hive-hex ${c && h.key !== "waiting" ? `hive-hex-${h.key}` : ""}`} d={hexPath(h.at)} />
                 <text className="hive-label" x={h.at.x} y={h.at.y - 92}>
-                  {h.label}
+                  {t(h.label)}
                 </text>
                 <text className="hive-count" x={h.at.x} y={h.at.y - 75}>
                   {c}
@@ -375,10 +381,10 @@ export default function Hive({ roster, timeline, runTitle }: { roster: AgentCard
             <BeeSprite color="#f2a93b" p={5} queen />
           </g>
           <text className="hive-label" x={0} y={48}>
-            Coordinator
+            {t("hive.coordinator")}
           </text>
           <text className="hive-count" x={0} y={66}>
-            {done} of {agents.length} done
+            {t("hive.doneCount", { done, total: agents.length })}
           </text>
           {title && (
             <text className="hive-count" x={0} y={84}>
@@ -400,7 +406,7 @@ export default function Hive({ roster, timeline, runTitle }: { roster: AgentCard
                 className={hiveOf(st) === "working" ? "bee-working" : ""}
                 style={{ transform: tf(to) }}
               >
-                <title>{[`${a} · ${st}`, model, details[a]].filter(Boolean).join("\n")}</title>
+                <title>{[`${a} · ${t(`common.agent.${st}`)}`, model, details[a]].filter(Boolean).join("\n")}</title>
                 <BeeSprite color={beeColor(a)} p={3} />
                 <circle className="bee-ring" cx={22} cy={-14} r={4} />
                 <circle cx={22} cy={-14} r={4} fill={DOT[st]} />
@@ -424,13 +430,13 @@ export default function Hive({ roster, timeline, runTitle }: { roster: AgentCard
               <span>→ @{lastMsg.m.recipient}</span>
               <span className="rounded bg-hover px-1.5 py-0.5 text-[12px] uppercase tracking-wide text-mute">{lastMsg.m.kind}</span>
               <span className="ml-auto whitespace-nowrap">
-                #{lastMsg.k + 1} · {clock(lastMsg.m.timestamp)}
+                #{lastMsg.k + 1} · {clock(lastMsg.m.timestamp, intlLocale)}
               </span>
             </div>
             <p className="mt-1.5 text-sm text-ink">{lastMsg.m.text}</p>
           </>
         ) : (
-          <p className="text-sm text-faint">No messages yet.</p>
+          <p className="text-sm text-faint">{t("hive.noMessages")}</p>
         )}
       </div>
     </div>

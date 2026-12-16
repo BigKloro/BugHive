@@ -33,6 +33,7 @@ import {
   Segmented,
   Switch,
 } from "@/components/ui";
+import { plural, useI18n, type Locale, type MessageKey, type Translate } from "@/lib/i18n";
 
 const STEP_BUDGETS = ["15", "25", "40"] as const; // server hard ceiling is 40
 
@@ -41,35 +42,35 @@ type StatusFilter = "all" | "not_run" | "failed_blocked";
 type CategoryFacet = "category" | "dimension" | "severity" | "persona";
 type ExecutionOrder = "parallel" | "sequential";
 
-const SCOPE_OPTIONS: ReadonlyArray<readonly [ScopeMode, string]> = [
-  ["all", "All"],
-  ["story", "By Story"],
-  ["category", "By Category"],
-  ["flow", "AI Flow"],
+const SCOPE_OPTIONS: ReadonlyArray<readonly [ScopeMode, MessageKey]> = [
+  ["all", "execute.scope.all"],
+  ["story", "execute.scope.story"],
+  ["category", "execute.scope.category"],
+  ["flow", "execute.scope.flow"],
 ];
 
-const FACET_OPTIONS: ReadonlyArray<readonly [CategoryFacet, string]> = [
-  ["category", "Category / Type"],
-  ["dimension", "Dimension"],
-  ["severity", "Severity"],
-  ["persona", "Persona"],
+const FACET_OPTIONS: ReadonlyArray<readonly [CategoryFacet, MessageKey]> = [
+  ["category", "execute.facet.category"],
+  ["dimension", "execute.facet.dimension"],
+  ["severity", "execute.facet.severity"],
+  ["persona", "execute.facet.persona"],
 ];
 
-const DIM_LABELS: Record<string, string> = {
-  happy_path: "Happy path",
-  edge_boundary: "Edge / boundary",
-  negative_auth: "Negative / auth",
-  manual: "Manual",
-  imported: "Imported",
+const DIM_LABELS: Record<string, MessageKey> = {
+  happy_path: "execute.dim.happyPath",
+  edge_boundary: "execute.dim.edgeBoundary",
+  negative_auth: "execute.dim.negativeAuth",
+  manual: "execute.dim.manual",
+  imported: "execute.dim.imported",
 };
 
 const SEV_ORDER = ["critical", "high", "medium", "low"];
 
-const TRIAGE_META: Record<AutomabilityTag, { label: string; tone: "ok" | "acc" | "warn" | "bad" }> = {
-  ui_ready: { label: "UI Ready", tone: "ok" },
-  needs_db: { label: "Needs DB", tone: "acc" },
-  multi_role: { label: "Multi-Role", tone: "warn" },
-  manual_review: { label: "Manual Review", tone: "bad" },
+const TRIAGE_META: Record<AutomabilityTag, { label: MessageKey; tone: "ok" | "acc" | "warn" | "bad" }> = {
+  ui_ready: { label: "execute.triage.uiReady", tone: "ok" },
+  needs_db: { label: "execute.triage.needsDb", tone: "acc" },
+  multi_role: { label: "execute.triage.multiRole", tone: "warn" },
+  manual_review: { label: "execute.triage.manualReview", tone: "bad" },
 };
 
 interface TestGroup {
@@ -125,9 +126,10 @@ function isApiErrorStatus(status: number): boolean {
 }
 
 function ApiAssertionsEvidence({ checks }: { checks: ApiCheckResult[] }) {
+  const { t } = useI18n();
   return (
     <div className="mt-4">
-      <h2 className="h2 mt-4">API assertions</h2>
+      <h2 className="h2 mt-4">{t("execute.api.assertions")}</h2>
       <div className="api-evi-list">
         {checks.map((chk, idx) => {
           const callPart = [chk.matched_method, chk.matched_path].filter(Boolean).join(" ");
@@ -139,14 +141,14 @@ function ApiAssertionsEvidence({ checks }: { checks: ApiCheckResult[] }) {
               : callPart || (statusPart ? `HTTP ${statusPart}` : "");
           const stepPart =
             chk.matched_step !== null && chk.matched_step !== undefined && chk.matched_step > 0
-              ? `Step ${chk.matched_step}`
+              ? t("execute.stepN", { n: chk.matched_step })
               : "";
           const meta = [callWithStatus, stepPart].filter(Boolean).join(" · ");
           return (
             <div key={chk.check_id || idx} className="api-evi-card">
               <div className="api-evi-head">
                 <Pill tone={chk.passed ? "ok" : "bad"} icon={chk.passed ? "check" : "stop"}>
-                  {chk.passed ? "PASS" : "FAIL"}
+                  {chk.passed ? t("execute.pass") : t("execute.fail")}
                 </Pill>
                 <span className="min-w-0 font-medium text-ink [overflow-wrap:anywhere]">{chk.label}</span>
                 {meta && <span className="mono api-evi-meta">{meta}</span>}
@@ -154,11 +156,11 @@ function ApiAssertionsEvidence({ checks }: { checks: ApiCheckResult[] }) {
               {(!chk.error || chk.expected_summary || chk.actual_summary) && (
                 <div className="api-evi-summary">
                   <div>
-                    <span className="text-mute">Expected: </span>
+                    <span className="text-mute">{t("execute.expected")} </span>
                     <span>{chk.expected_summary || "—"}</span>
                   </div>
                   <div>
-                    <span className="text-mute">Actual: </span>
+                    <span className="text-mute">{t("execute.actual")} </span>
                     <span>{chk.actual_summary || "—"}</span>
                   </div>
                 </div>
@@ -178,6 +180,7 @@ function ApiAssertionsEvidence({ checks }: { checks: ApiCheckResult[] }) {
 }
 
 function ApiLogInspector({ logs }: { logs: ApiLogEntry[] }) {
+  const { t } = useI18n();
   const [filter, setFilter] = useState<"all" | "errors" | "mutations">("all");
   const errorCount = logs.filter((l) => isApiErrorStatus(l.status)).length;
   const mutationCount = logs.filter((l) => l.method.toUpperCase() !== "GET").length;
@@ -192,13 +195,13 @@ function ApiLogInspector({ logs }: { logs: ApiLogEntry[] }) {
   return (
     <div className="mt-4">
       <div className="api-log-head">
-        <h2 className="h2 m-0">API logs</h2>
+        <h2 className="h2 m-0">{t("execute.api.logs")}</h2>
         <Segmented
-          label="Filter API logs"
+          label={t("execute.api.filterLogs")}
           options={[
-            ["all", `All (${logs.length})`],
+            ["all", t("execute.api.filterAll", { n: logs.length })],
             ["errors", `4xx / 5xx (${errorCount})`],
-            ["mutations", `Mutations (${mutationCount})`],
+            ["mutations", t("execute.api.filterMutations", { n: mutationCount })],
           ] as const}
           value={filter}
           onChange={setFilter}
@@ -207,10 +210,10 @@ function ApiLogInspector({ logs }: { logs: ApiLogEntry[] }) {
       {filtered.length === 0 ? (
         <div className="api-log-empty">
           {filter === "errors"
-            ? "No 4xx/5xx responses captured."
+            ? t("execute.api.noErrors")
             : filter === "mutations"
-              ? "No non-GET mutation requests captured."
-              : "No API logs captured."}
+              ? t("execute.api.noMutations")
+              : t("execute.api.noLogs")}
         </div>
       ) : (
         <div className="api-log-list">
@@ -225,7 +228,7 @@ function ApiLogInspector({ logs }: { logs: ApiLogEntry[] }) {
                   <Pill tone={apiStatusTone(log.status)}>{log.status > 0 ? log.status : "ERR"}</Pill>
                   <span className="api-log-path mono min-w-0 [overflow-wrap:anywhere]">{log.path}</span>
                   <span className="api-log-meta">
-                    {log.step_number > 0 && <span className="tag">Step {log.step_number}</span>}
+                    {log.step_number > 0 && <span className="tag">{t("execute.stepN", { n: log.step_number })}</span>}
                     <span className="mono api-log-dur">{Math.round(log.duration_ms)} ms</span>
                     <span className="api-log-chevron" aria-hidden="true">
                       <Icon name="down" size={14} />
@@ -235,14 +238,14 @@ function ApiLogInspector({ logs }: { logs: ApiLogEntry[] }) {
                 <div className="api-log-body">
                   {hasMeta && (
                     <div className="api-log-meta-row mono">
-                      {log.resource_type && <span>Type: {log.resource_type}</span>}
+                      {log.resource_type && <span>{t("execute.api.type", { type: log.resource_type })}</span>}
                       {log.content_type && <span>Content-Type: {log.content_type}</span>}
                       {log.timestamp && <span>{log.timestamp}</span>}
                     </div>
                   )}
                   {reqText && (
                     <div className="api-payload-block">
-                      <div className="api-payload-label">Request payload</div>
+                      <div className="api-payload-label">{t("execute.api.requestPayload")}</div>
                       <pre className="api-json-pre">
                         <code>{reqText}</code>
                       </pre>
@@ -250,14 +253,14 @@ function ApiLogInspector({ logs }: { logs: ApiLogEntry[] }) {
                   )}
                   {resText && (
                     <div className="api-payload-block">
-                      <div className="api-payload-label">Response payload</div>
+                      <div className="api-payload-label">{t("execute.api.responsePayload")}</div>
                       <pre className="api-json-pre">
                         <code>{resText}</code>
                       </pre>
                     </div>
                   )}
                   {!reqText && !resText && (
-                    <p className="hint m-0">No request or response body captured.</p>
+                    <p className="hint m-0">{t("execute.api.noBody")}</p>
                   )}
                 </div>
               </details>
@@ -270,15 +273,16 @@ function ApiLogInspector({ logs }: { logs: ApiLogEntry[] }) {
 }
 
 function DbVerificationEvidence({ checks, top = false }: { checks: DbCheckResult[]; top?: boolean }) {
+  const { t, locale } = useI18n();
   return (
     <div className={top ? "mt-2" : "mt-4"}>
-      <h2 className={`h2 ${top ? "mt-0" : "mt-4"}`}>Database verification</h2>
+      <h2 className={`h2 ${top ? "mt-0" : "mt-4"}`}>{t("execute.db.verification")}</h2>
       <div className="db-evi-list">
         {checks.map((chk, idx) => {
           const cols = chk.columns.length > 0 ? chk.columns : Object.keys(chk.sample_rows[0] ?? {});
           const meta = [
             chk.engine,
-            `${chk.row_count} row${chk.row_count === 1 ? "" : "s"}`,
+            t(plural(locale, chk.row_count, "execute.db.row", "execute.db.rows"), { n: chk.row_count }),
             `${Math.round(chk.duration_ms)} ms`,
           ]
             .filter(Boolean)
@@ -287,7 +291,7 @@ function DbVerificationEvidence({ checks, top = false }: { checks: DbCheckResult
             <div key={chk.check_id || idx} className="db-evi-card">
               <div className="db-evi-head">
                 <Pill tone={chk.passed ? "ok" : "bad"} icon={chk.passed ? "check" : "stop"}>
-                  {chk.passed ? "PASS" : "FAIL"}
+                  {chk.passed ? t("execute.pass") : t("execute.fail")}
                 </Pill>
                 <span className="font-medium text-ink">{chk.label}</span>
                 {meta && <span className="mono ml-auto text-[12px]">{meta}</span>}
@@ -300,18 +304,18 @@ function DbVerificationEvidence({ checks, top = false }: { checks: DbCheckResult
               ) : (
                 <div className="db-evi-summary">
                   <div>
-                    <span className="text-mute">Expected: </span>
+                    <span className="text-mute">{t("execute.expected")} </span>
                     <span>{chk.expected_summary || "—"}</span>
                   </div>
                   <div>
-                    <span className="text-mute">Actual: </span>
+                    <span className="text-mute">{t("execute.actual")} </span>
                     <span>{chk.actual_summary || "—"}</span>
                   </div>
                 </div>
               )}
               {chk.query && (
                 <details className="db-evi-sql">
-                  <summary>SQL query</summary>
+                  <summary>{t("execute.db.sqlQuery")}</summary>
                   <pre className="db-sql-pre">
                     <code>{chk.query}</code>
                   </pre>
@@ -361,6 +365,7 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
   const dbChecks = result.db_check_results ?? [];
   const apiLogs = result.api_logs ?? [];
   const apiChecks = result.api_check_results ?? [];
+  const { t } = useI18n();
   const [picked, setPicked] = useState<number | null>(null);
   const k = picked ?? Math.max(0, steps.length - 1);
   const cur = steps[k];
@@ -375,19 +380,19 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
   return (
     <section className="evi" aria-labelledby="evi-h">
       <h2 className="h2 mt-0" id="evi-h">
-        Evidence · <span className="mono text-[15px]">{result.test_id}</span>
+        {t("execute.evidence")} · <span className="mono text-[15px]">{result.test_id}</span>
       </h2>
       {result.outcome !== "test_passed" && (
         <div className={`banner ${result.outcome === "bug_detected" ? "bad" : "warn"}`}>
           <Icon name={result.outcome === "bug_detected" ? "stop" : "warn"} />
           <div className="grid gap-1">
             <span>
-              <b>{result.outcome === "bug_detected" ? "Failed." : "Blocked."}</b>{" "}
+              <b>{result.outcome === "bug_detected" ? t("execute.evi.failed") : t("execute.evi.blocked")}</b>{" "}
               {result.failure_reason ?? result.evidence_summary}
             </span>
             {result.outcome === "agent_blocked" && result.blocker_action_needed && (
               <span>
-                <b>Action needed:</b> {result.blocker_action_needed}
+                <b>{t("execute.evi.actionNeeded")}</b> {result.blocker_action_needed}
               </span>
             )}
           </div>
@@ -395,7 +400,7 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
       )}
       {"captured_vars" in result && result.captured_vars && Object.keys(result.captured_vars).length > 0 && (
         <p className="d mt-2 text-[13px]">
-          <b>Passed to next tests:</b>{" "}
+          <b>{t("execute.evi.passedToNext")}</b>{" "}
           <span className="mono">
             {Object.entries(result.captured_vars)
               .map(([k, v]) => `${k}=${v}`)
@@ -410,19 +415,19 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
         </>
       ) : (
         <>
-          <Screenshot path={shot} alt={`${result.test_id} step ${cur?.step ?? "final"} annotated screenshot`} />
+          <Screenshot path={shot} alt={t("execute.evi.shotAlt", { id: result.test_id, step: cur?.step ?? t("execute.evi.final") })} />
           {steps.length > 0 && (
-            <div className="film" role="group" aria-label="Steps">
+            <div className="film" role="group" aria-label={t("execute.evi.steps")}>
               {steps.map((s, i) => (
                 <button
                   key={i}
                   type="button"
                   aria-current={i === k}
-                  aria-label={`Step ${s.step}: ${s.action}${s.target ? ` ${s.target}` : ""}`}
+                  aria-label={`${t("execute.stepN", { n: s.step })}: ${s.action}${s.target ? ` ${s.target}` : ""}`}
                   onClick={() => setPicked(i)}
                 >
                   <Screenshot path={s.screenshot_path} alt="" />
-                  <span>Step {s.step}</span>
+                  <span>{t("execute.stepN", { n: s.step })}</span>
                 </button>
               ))}
             </div>
@@ -430,7 +435,7 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
           <p className="hint mt-2">{result.evidence_summary}</p>
           {steps.length > 0 && (
             <>
-              <h2 className="h2 mt-4">Action log</h2>
+              <h2 className="h2 mt-4">{t("execute.evi.actionLog")}</h2>
               <ol className="log">
                 {steps.map((s, i) => (
                   <li key={i} aria-current={i === k || undefined}>
@@ -450,7 +455,7 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
           )}
           {(result.deviation_notes?.length ?? 0) > 0 && (
             <>
-              <h2 className="h2 mt-4">UI deviations &amp; caveats</h2>
+              <h2 className="h2 mt-4">{t("execute.evi.deviations")}</h2>
               <ul className="m-0 list-disc pl-5 text-[13px] text-mute">
                 {result.deviation_notes!.map((d, i) => (
                   <li key={i} className="py-1">
@@ -465,7 +470,7 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
             <ApiLogInspector logs={apiLogs} />
           ) : (result.network_summary?.length ?? 0) > 0 ? (
             <>
-              <h2 className="h2 mt-4">Network activity</h2>
+              <h2 className="h2 mt-4">{t("execute.evi.network")}</h2>
               <ul className="mono m-0 list-none p-0 text-[12px] text-mute">
                 {result.network_summary!.map((n, i) => (
                   <li key={i} className="break-all border-b border-line py-1">
@@ -480,7 +485,7 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
       )}
       {result.console_errors.length > 0 && (
         <>
-          <h2 className="h2 mt-4">Console errors</h2>
+          <h2 className="h2 mt-4">{t("execute.evi.consoleErrors")}</h2>
           <ul className="mono m-0 list-none p-0 text-bad">
             {result.console_errors.map((e, i) => (
               <li key={i} className="break-all border-b border-line py-1.5">
@@ -494,7 +499,7 @@ function Evidence({ result }: { result: BrowserCompletedData }) {
   );
 }
 
-function outcomeExtra(res: BrowserCompletedData): string {
+function outcomeExtra(res: BrowserCompletedData, t: Translate, locale: Locale): string {
   const dbCount = res.db_check_results?.length ?? 0;
   const dbPassed = res.db_check_results?.filter((c) => c.passed).length ?? 0;
   const apiCount = res.api_check_results?.length ?? 0;
@@ -503,7 +508,7 @@ function outcomeExtra(res: BrowserCompletedData): string {
   if (res.steps_taken === 0 && (dbCount > 0 || res.worker_name.startsWith("db-verifier")) && apiCount === 0) {
     return dbCount > 0 ? ` · ${dbPassed}/${dbCount} DB` : " · DB";
   }
-  const parts = [`${res.steps_taken} steps`];
+  const parts = [t(plural(locale, res.steps_taken, "execute.nStep", "execute.nSteps"), { n: res.steps_taken })];
   if (apiCount > 0) parts.push(`${apiPassed}/${apiCount} API`);
   if (dbCount > 0) parts.push(`${dbPassed}/${dbCount} DB`);
   const tokens = usageTokens(res.token_usage);
@@ -512,6 +517,7 @@ function outcomeExtra(res: BrowserCompletedData): string {
 }
 
 function AutomabilitySummary({ counts }: { counts?: Record<string, number> }) {
+  const { t } = useI18n();
   if (!counts) return null;
   const entries = (["ui_ready", "needs_db", "multi_role", "manual_review"] as const).filter(
     (tag) => (counts[tag] ?? 0) > 0,
@@ -521,7 +527,7 @@ function AutomabilitySummary({ counts }: { counts?: Record<string, number> }) {
     <>
       {entries.map((tag) => (
         <Pill key={tag} tone={TRIAGE_META[tag].tone}>
-          {counts[tag]} {TRIAGE_META[tag].label}
+          {counts[tag]} {t(TRIAGE_META[tag].label)}
         </Pill>
       ))}
     </>
@@ -549,6 +555,7 @@ function GroupCard({
   onToggleGroup: (checked: boolean) => void;
   onToggleCase: (id: string) => void;
 }) {
+  const { t } = useI18n();
   const countInGroup = group.cases.length;
   const checkedCount = group.cases.filter((c) => selectedIds.has(c.id)).length;
   const allChecked = countInGroup > 0 && checkedCount === countInGroup;
@@ -565,7 +572,7 @@ function GroupCard({
       <div className="sel-card-head">
         <input
           type="checkbox"
-          aria-label={`Select ${group.label}`}
+          aria-label={t("execute.group.select", { label: group.label })}
           checked={allChecked}
           ref={(el) => {
             if (el) el.indeterminate = partial;
@@ -579,11 +586,9 @@ function GroupCard({
           </span>
           {group.subtitle && <span className="text-[13px] text-mute">{group.subtitle}</span>}
           <span className="sel-card-meta">
-            <span>
-              {checkedCount}/{countInGroup} selected
-            </span>
-            {passedInGroup > 0 && <span className="text-ok">{passedInGroup} passed</span>}
-            {issueInGroup > 0 && <span className="text-warn">{issueInGroup} failed/blocked</span>}
+            <span>{t("execute.group.selected", { n: checkedCount, total: countInGroup })}</span>
+            {passedInGroup > 0 && <span className="text-ok">{t("execute.group.passed", { n: passedInGroup })}</span>}
+            {issueInGroup > 0 && <span className="text-warn">{t("execute.group.failedBlocked", { n: issueInGroup })}</span>}
             {group.dependencyNotes && <span>· {group.dependencyNotes}</span>}
           </span>
           {group.automabilityCounts && (
@@ -595,7 +600,7 @@ function GroupCard({
         <button
           type="button"
           className="icon-btn"
-          aria-label={expanded ? `Collapse ${group.label}` : `Expand ${group.label}`}
+          aria-label={t(expanded ? "execute.group.collapse" : "execute.group.expand", { label: group.label })}
           aria-expanded={expanded}
           onClick={onToggleExpand}
         >
@@ -622,7 +627,7 @@ function GroupCard({
                   <span className="text-ink">{tc.title}</span>
                   {triage && (
                     <Pill tone={TRIAGE_META[triage.automability].tone}>
-                      {TRIAGE_META[triage.automability].label}
+                      {t(TRIAGE_META[triage.automability].label)}
                     </Pill>
                   )}
                   {triage?.reason && <span className="sel-tc-reason">{triage.reason}</span>}
@@ -631,7 +636,7 @@ function GroupCard({
                   {res ? (
                     <OutcomeBadge outcome={res.outcome} />
                   ) : (
-                    <span className="tag">Not run</span>
+                    <span className="tag">{t("common.status.notRun")}</span>
                   )}
                 </span>
               </label>
@@ -657,6 +662,7 @@ export default function Execute({
   onStop,
   onContinue,
 }: Props) {
+  const { t, tr, locale } = useI18n();
   const agy = run.model_pairing.provider === "agy";
   const [picked, setPicked] = useState<"1" | "2" | "3">("2");
   const concurrency = agy ? "1" : picked;
@@ -804,8 +810,8 @@ export default function Execute({
       if (reqId === "__unlinked__") {
         groups.push({
           key: "story:__unlinked__",
-          label: "Unlinked / General",
-          subtitle: "Test cases without a linked story or requirement ID.",
+          label: t("execute.story.unlinked"),
+          subtitle: t("execute.story.unlinkedHint"),
           cases,
         });
       } else {
@@ -819,17 +825,18 @@ export default function Execute({
       }
     }
     return groups;
-  }, [filteredApproved, reqTitleMap]);
+  }, [filteredApproved, reqTitleMap, t]);
 
   // Deterministic Category groups (0 tokens)
   const categoryGroups = useMemo<TestGroup[]>(() => {
     const buckets = new Map<string, TestCase[]>();
+    const dimLabel = (d: string) => (DIM_LABELS[d] ? t(DIM_LABELS[d]) : d);
     for (const tc of filteredApproved) {
       let bucketKey = "";
       if (categoryFacet === "category") {
-        bucketKey = (tc.category || "").trim() || DIM_LABELS[tc.dimension] || tc.dimension || "General";
+        bucketKey = (tc.category || "").trim() || tc.dimension || "";
       } else if (categoryFacet === "dimension") {
-        bucketKey = DIM_LABELS[tc.dimension] || tc.dimension || "General";
+        bucketKey = tc.dimension || "";
       } else if (categoryFacet === "severity") {
         bucketKey = tc.severity || "high";
       } else {
@@ -839,6 +846,15 @@ export default function Execute({
       if (list) list.push(tc);
       else buckets.set(bucketKey, [tc]);
     }
+    // Keys stay language-neutral (raw dimension ids) so selections survive a language switch.
+    const labelOf = (k: string) =>
+      categoryFacet === "severity"
+        ? SEV_ORDER.includes(k)
+          ? t(`common.sev.${k}` as MessageKey)
+          : k[0].toUpperCase() + k.slice(1)
+        : k
+          ? dimLabel(k)
+          : t("execute.general");
     const keys = Array.from(buckets.keys());
     if (categoryFacet === "severity") {
       keys.sort((a, b) => {
@@ -847,14 +863,14 @@ export default function Execute({
         return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
       });
     } else {
-      keys.sort((a, b) => a.localeCompare(b));
+      keys.sort((a, b) => labelOf(a).localeCompare(labelOf(b)));
     }
     return keys.map((k) => ({
       key: `cat:${categoryFacet}:${k}`,
-      label: categoryFacet === "severity" ? k[0].toUpperCase() + k.slice(1) : k,
+      label: labelOf(k),
       cases: buckets.get(k) ?? [],
     }));
-  }, [filteredApproved, categoryFacet]);
+  }, [filteredApproved, categoryFacet, t]);
 
   // AI Flow groups (from cached run.flow_analysis)
   const cachedFlowAnalysis = run.flow_analysis ?? null;
@@ -1117,18 +1133,16 @@ export default function Execute({
     <>
       <div className="row">
         <div>
-          <span className="t">Database target</span>
+          <span className="t">{t("execute.db.target")}</span>
           <span className="d">
-            {dbProfiles.length > 0
-              ? "Use a read-only profile from backend .env or enter a transient DSN for this run."
-              : "No .env profiles configured. Enter a transient read-only PostgreSQL or SQLite DSN."}
+            {dbProfiles.length > 0 ? t("execute.db.targetHint") : t("execute.db.targetHintNoProfiles")}
           </span>
         </div>
         <Segmented
-          label="Database target"
+          label={t("execute.db.target")}
           options={[
-            ["profile", "Configured profile"],
-            ["dsn", "Transient DSN"],
+            ["profile", t("execute.db.configuredProfile")],
+            ["dsn", t("execute.db.transientDsn")],
           ] as const}
           value={dbMode}
           onChange={(nextMode) => {
@@ -1143,9 +1157,9 @@ export default function Execute({
         <div className="row">
           <div>
             <label className="t" htmlFor="ex-db-profile">
-              Database profile
+              {t("execute.db.profile")}
             </label>
-            <span className="d">Configured read-only target in backend .env.</span>
+            <span className="d">{t("execute.db.profileHint")}</span>
           </div>
           <select
             id="ex-db-profile"
@@ -1168,10 +1182,10 @@ export default function Execute({
         <div className="row">
           <div>
             <label className="t" htmlFor="ex-db-dsn">
-              Read-only database DSN
+              {t("execute.db.dsn")}
             </label>
             <span className="d" id="ex-db-dsn-hint">
-              Runtime only: read-only enforced, never saved or sent to the model.
+              {t("execute.db.dsnHint")}
             </span>
           </div>
           <input
@@ -1180,7 +1194,7 @@ export default function Execute({
             type="password"
             autoComplete="new-password"
             aria-describedby="ex-db-dsn-hint"
-            placeholder="postgresql://, mysql://, mssql://readonly@host/db or sqlite:///app.db"
+            placeholder={t("execute.db.dsnPlaceholder")}
             value={dbDsn}
             onChange={(e) => {
               setDbDsn(e.target.value);
@@ -1199,12 +1213,12 @@ export default function Execute({
             onClick={() => void testDbConnection()}
           >
             {testingDb && <Icon name="spin" size={14} />}
-            {testingDb ? "Testing…" : "Test connection"}
+            {testingDb ? t("execute.db.testing") : t("execute.db.testConnection")}
           </button>
           {dbTestResult && (
             <>
               <Pill tone={dbTestResult.ok ? "ok" : "bad"} icon={dbTestResult.ok ? "check" : "stop"}>
-                {dbTestResult.ok ? "OK" : "Failed"}
+                {dbTestResult.ok ? "OK" : t("common.status.failed")}
                 {dbTestResult.engine ? ` · ${dbTestResult.engine}` : ""}
                 {` · ${Math.round(dbTestResult.latency_ms)} ms`}
               </Pill>
@@ -1222,7 +1236,7 @@ export default function Execute({
           {dbTestError && (
             <>
               <Pill tone="bad" icon="stop">
-                Failed
+                {t("common.status.failed")}
               </Pill>
               <span className="min-w-0 max-w-full [overflow-wrap:anywhere] text-[13px] text-bad">{dbTestError}</span>
             </>
@@ -1237,15 +1251,13 @@ export default function Execute({
       <div className="sel-bar">
         <div>
           <h2 className="h2 m-0" id="sel-scope-h">
-            Test selection
+            {t("execute.sel.title")}
           </h2>
-          <p className="hint m-0">
-            Choose all approved cases, specific stories, a category/facet, or AI-analyzed business flows.
-          </p>
+          <p className="hint m-0">{t("execute.sel.lede")}</p>
         </div>
         <Segmented
-          label="Test selection mode"
-          options={SCOPE_OPTIONS}
+          label={t("execute.sel.mode")}
+          options={SCOPE_OPTIONS.map(([v, k]) => [v, t(k)] as const)}
           value={scopeMode}
           onChange={(nextMode) => {
             setScopeMode(nextMode);
@@ -1255,13 +1267,13 @@ export default function Execute({
       </div>
 
       {/* Quick status filter */}
-      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter by execution status">
-        <span className="text-[13px] text-mute">Status filter:</span>
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t("execute.filter.aria")}>
+        <span className="text-[13px] text-mute">{t("execute.filter.label")}</span>
         {(
           [
-            ["all", `All approved (${approved.length})`],
-            ["not_run", `Not run only (${notRunCount})`],
-            ["failed_blocked", `Failed & blocked (${notPassed.length})`],
+            ["all", t("execute.filter.allApproved", { n: approved.length })],
+            ["not_run", t("execute.filter.notRun", { n: notRunCount })],
+            ["failed_blocked", t("execute.filter.failedBlocked", { n: notPassed.length })],
           ] as const
         ).map(([val, label]) => (
           <button
@@ -1280,13 +1292,13 @@ export default function Execute({
         <div className="import-source-bar">
           <div className="min-w-0">
             <div className="font-medium text-ink">
-              {selectedCaseIds.length} test case{selectedCaseIds.length === 1 ? "" : "s"} queued
+              {t(plural(locale, selectedCaseIds.length, "execute.all.queuedOne", "execute.all.queued"), {
+                n: selectedCaseIds.length,
+              })}
             </div>
-            <div className="text-[13px] text-mute">
-              0 analysis tokens · runs every approved case matching the active status filter.
-            </div>
+            <div className="text-[13px] text-mute">{t("execute.all.hint")}</div>
           </div>
-          <Pill tone="acc">{selectedCaseIds.length} selected</Pill>
+          <Pill tone="acc">{t("execute.nSelected", { n: selectedCaseIds.length })}</Pill>
         </div>
       )}
 
@@ -1294,8 +1306,9 @@ export default function Execute({
         <div className="grid gap-2.5">
           <div className="sel-bar">
             <span className="text-[13px] text-mute">
-              {storyGroups.length} stor{storyGroups.length === 1 ? "y" : "ies"} · 0 tokens (grouped from requirements /
-              RTM)
+              {t(plural(locale, storyGroups.length, "execute.story.countOne", "execute.story.count"), {
+                n: storyGroups.length,
+              })}
             </span>
             <div className="flex flex-wrap gap-2">
               <button
@@ -1304,7 +1317,7 @@ export default function Execute({
                 disabled={storyGroups.length === 0}
                 onClick={() => selectAllInGroups("story", storyGroups)}
               >
-                Select all
+                {t("execute.selectAll")}
               </button>
               <button
                 type="button"
@@ -1312,12 +1325,12 @@ export default function Execute({
                 disabled={selectedByMode.story.size === 0}
                 onClick={() => clearModeSelection("story")}
               >
-                Clear
+                {t("common.clear")}
               </button>
             </div>
           </div>
           {storyGroups.length === 0 ? (
-            <div className="empty">No approved test cases match this status filter.</div>
+            <div className="empty">{t("execute.emptyFilter")}</div>
           ) : (
             <div className="sel-list">
               {storyGroups.map((grp) => (
@@ -1341,8 +1354,8 @@ export default function Execute({
         <div className="grid gap-2.5">
           <div className="sel-bar">
             <Segmented
-              label="Category grouping"
-              options={FACET_OPTIONS}
+              label={t("execute.facet.label")}
+              options={FACET_OPTIONS.map(([v, k]) => [v, t(k)] as const)}
               value={categoryFacet}
               onChange={setCategoryFacet}
             />
@@ -1353,7 +1366,7 @@ export default function Execute({
                 disabled={categoryGroups.length === 0}
                 onClick={() => selectAllInGroups("category", categoryGroups)}
               >
-                Select all
+                {t("execute.selectAll")}
               </button>
               <button
                 type="button"
@@ -1361,12 +1374,12 @@ export default function Execute({
                 disabled={selectedByMode.category.size === 0}
                 onClick={() => clearModeSelection("category")}
               >
-                Clear
+                {t("common.clear")}
               </button>
             </div>
           </div>
           {categoryGroups.length === 0 ? (
-            <div className="empty">No approved test cases match this status filter.</div>
+            <div className="empty">{t("execute.emptyFilter")}</div>
           ) : (
             <div className="sel-list">
               {categoryGroups.map((grp) => (
@@ -1398,7 +1411,7 @@ export default function Execute({
             <div className="banner bad m-0" role="alert">
               <Icon name="stop" />
               <span className="flex-1">{analyzeError}</span>
-              <button type="button" className="icon-btn" aria-label="Dismiss error" onClick={() => setAnalyzeError(null)}>
+              <button type="button" className="icon-btn" aria-label={t("common.dismissError")} onClick={() => setAnalyzeError(null)}>
                 <Icon name="x" />
               </button>
             </div>
@@ -1409,15 +1422,24 @@ export default function Execute({
               <Icon name="warn" />
               <div className="grid flex-1 gap-2">
                 <div>
-                  <b>AI Flow analysis uses CLI tokens/quota.</b>{" "}
+                  <b>{t("execute.flow.tokenWarn")}</b>{" "}
                   {flowEstimate?.disclaimer ??
-                    `Running this will call ${run.model_pairing.provider} (${run.model_pairing.reviewer_model}) over ${approved.length} approved test case(s) to group business flows, order dependencies, and tag execution readiness.`}
+                    t("execute.flow.disclaimer", {
+                      provider: run.model_pairing.provider,
+                      model: run.model_pairing.reviewer_model,
+                      n: approved.length,
+                    })}
                 </div>
                 {flowEstimate && (
                   <div className="mono text-[12.5px]">
-                    {flowEstimate.approved_count} approved case{flowEstimate.approved_count === 1 ? "" : "s"} ·{" "}
-                    {flowEstimate.estimated_calls} AI call{flowEstimate.estimated_calls === 1 ? "" : "s"}
-                    {flowEstimate.chunk_count > 1 ? ` (${flowEstimate.chunk_count} chunks + 1 merge)` : ""} ·{" "}
+                    {t(plural(locale, flowEstimate.approved_count, "execute.flow.approvedOne", "execute.flow.approved"), {
+                      n: flowEstimate.approved_count,
+                    })}{" "}
+                    ·{" "}
+                    {t(plural(locale, flowEstimate.estimated_calls, "execute.flow.callOne", "execute.flow.calls"), {
+                      n: flowEstimate.estimated_calls,
+                    })}
+                    {flowEstimate.chunk_count > 1 ? ` ${t("execute.flow.chunks", { n: flowEstimate.chunk_count })}` : ""} ·{" "}
                     {flowEstimate.provider}:{flowEstimate.model}
                   </div>
                 )}
@@ -1430,10 +1452,10 @@ export default function Execute({
                   >
                     <Icon name={analyzingFlows ? "spin" : "sparkle"} size={15} />
                     {analyzingFlows
-                      ? "Analyzing flows…"
+                      ? t("execute.flow.analyzing")
                       : cachedFlowAnalysis
-                        ? "Confirm & re-analyze flows"
-                        : "Analyze flows with AI"}
+                        ? t("execute.flow.confirmReanalyze")
+                        : t("execute.flow.analyze")}
                   </button>
                   {cachedFlowAnalysis && (
                     <button
@@ -1442,7 +1464,7 @@ export default function Execute({
                       disabled={analyzingFlows}
                       onClick={() => setShowReanalyzeConfirm(false)}
                     >
-                      Cancel
+                      {t("common.cancel")}
                     </button>
                   )}
                 </div>
@@ -1456,8 +1478,7 @@ export default function Execute({
                 <div className="banner warn m-0" role="status">
                   <Icon name="warn" />
                   <span className="flex-1">
-                    Test cases changed since the last AI flow analysis. Re-analyze to refresh flow groupings (uses
-                    tokens).
+                    {t("execute.flow.stale")}
                   </span>
                   <button
                     type="button"
@@ -1465,7 +1486,7 @@ export default function Execute({
                     disabled={analyzingFlows}
                     onClick={() => setShowReanalyzeConfirm(true)}
                   >
-                    Re-analyze
+                    {t("execute.flow.reanalyze")}
                   </button>
                 </div>
               )}
@@ -1473,7 +1494,9 @@ export default function Execute({
               <div className="import-source-bar">
                 <div className="min-w-0 flex-1">
                   <div className="font-medium text-ink">
-                    {flowGroups.length} AI flow{flowGroups.length === 1 ? "" : "s"} cached
+                    {t(plural(locale, flowGroups.length, "execute.flow.cachedOne", "execute.flow.cached"), {
+                      n: flowGroups.length,
+                    })}
                   </div>
                   <div className="text-[13px] text-mute">
                     {cachedFlowAnalysis.summary} ({cachedFlowAnalysis.provider}:{cachedFlowAnalysis.model})
@@ -1481,7 +1504,7 @@ export default function Execute({
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <button type="button" className="ghost sm" onClick={selectUiReadyInFlows}>
-                    Select UI-ready only
+                    {t("execute.flow.selectUiReady")}
                   </button>
                   <button
                     type="button"
@@ -1489,7 +1512,7 @@ export default function Execute({
                     disabled={flowGroups.length === 0}
                     onClick={() => selectAllInGroups("flow", flowGroups)}
                   >
-                    Select all
+                    {t("execute.selectAll")}
                   </button>
                   <button
                     type="button"
@@ -1497,7 +1520,7 @@ export default function Execute({
                     disabled={selectedByMode.flow.size === 0}
                     onClick={() => clearModeSelection("flow")}
                   >
-                    Clear
+                    {t("common.clear")}
                   </button>
                   {!showReanalyzeConfirm && (
                     <button
@@ -1507,14 +1530,14 @@ export default function Execute({
                       onClick={() => setShowReanalyzeConfirm(true)}
                     >
                       <Icon name="sparkle" size={14} />
-                      Re-analyze
+                      {t("execute.flow.reanalyze")}
                     </button>
                   )}
                 </div>
               </div>
 
               {flowGroups.length === 0 ? (
-                <div className="empty">No AI flow test cases match the active status filter.</div>
+                <div className="empty">{t("execute.flow.empty")}</div>
               ) : (
                 <div className="sel-list">
                   {flowGroups.map((grp) => (
@@ -1544,18 +1567,16 @@ export default function Execute({
     <div className="rows">
       <div className="row">
         <div>
-          <span className="t">Execution order</span>
+          <span className="t">{t("execute.set.order")}</span>
           <span className="d">
-            {scopeMode === "flow"
-              ? "Sequential follows the AI dependency order (default for AI Flows). Switch to Parallel if flows are independent."
-              : "Parallel runs independent cases concurrently; Sequential runs one by one in list order."}
+            {scopeMode === "flow" ? t("execute.set.orderHintFlow") : t("execute.set.orderHint")}
           </span>
         </div>
         <Segmented
-          label="Execution order"
+          label={t("execute.set.order")}
           options={[
-            ["sequential", "Sequential"],
-            ["parallel", "Parallel"],
+            ["sequential", t("execute.set.sequential")],
+            ["parallel", t("execute.set.parallel")],
           ] as const}
           value={effectiveOrder}
           onChange={setExecutionOrderOverride}
@@ -1564,23 +1585,19 @@ export default function Execute({
       {effectiveOrder === "sequential" ? (
         <div className="row">
           <div>
-            <span className="t">Stop flow on failure / block</span>
-            <span className="d">
-              Halt remaining tests in this sequential batch if an upstream case fails or gets blocked.
-            </span>
+            <span className="t">{t("execute.set.stopOnFailure")}</span>
+            <span className="d">{t("execute.set.stopOnFailureHint")}</span>
           </div>
-          <Switch label="Stop flow on failure or block" checked={stopOnFailure} onChange={setStopOnFailure} />
+          <Switch label={t("execute.set.stopOnFailureAria")} checked={stopOnFailure} onChange={setStopOnFailure} />
         </div>
       ) : (
         <div className="row">
           <div>
-            <span className="t">Parallel runners</span>
-            <span className="d">
-              {agy ? "Runs on agy use one runner at a time." : "More runners finish sooner and make more calls at once."}
-            </span>
+            <span className="t">{t("execute.set.runners")}</span>
+            <span className="d">{agy ? t("execute.set.runnersHintAgy") : t("execute.set.runnersHint")}</span>
           </div>
           <Segmented
-            label="Parallel runners"
+            label={t("execute.set.runners")}
             options={[
               ["1", "×1"],
               ["2", "×2"],
@@ -1594,11 +1611,11 @@ export default function Execute({
       )}
       <div className="row">
         <div>
-          <span className="t">Max steps per test</span>
-          <span className="d">15 fits most tests. Raise for long multi-screen forms; each step is one model call.</span>
+          <span className="t">{t("execute.set.maxSteps")}</span>
+          <span className="d">{t("execute.set.maxStepsHint")}</span>
         </div>
         <Segmented
-          label="Max steps per test"
+          label={t("execute.set.maxSteps")}
           options={STEP_BUDGETS.map((v) => [v, v] as const)}
           value={stepBudget}
           onChange={setStepBudget}
@@ -1607,48 +1624,43 @@ export default function Execute({
       <div className="row">
         <div>
           <span className="t">Headless</span>
-          <span className="d">Hide the browser windows while tests run.</span>
+          <span className="d">{t("execute.set.headlessHint")}</span>
         </div>
         <Switch label="Headless" checked={headless} onChange={setHeadless} />
       </div>
       <div className="row">
         <div>
-          <span className="t">Read-only mode (block non-GET)</span>
-          <span className="d">
-            Abort POST/PUT/PATCH/DELETE mutations (login/auth stays allowed) so staging inspection creates zero test
-            records.
-          </span>
+          <span className="t">{t("execute.set.readonly")}</span>
+          <span className="d">{t("execute.set.readonlyHint")}</span>
         </div>
-        <Switch label="Read-only mode" checked={readonlyMode} onChange={setReadonlyMode} />
+        <Switch label={t("execute.set.readonlyAria")} checked={readonlyMode} onChange={setReadonlyMode} />
       </div>
       <div className="row">
         <div>
-          <span className="t">Ignore HTTPS certificate errors</span>
-          <span className="d">Only for internal staging/UAT servers with self-signed certificates.</span>
+          <span className="t">{t("execute.set.ignoreHttps")}</span>
+          <span className="d">{t("execute.set.ignoreHttpsHint")}</span>
         </div>
-        <Switch label="Ignore HTTPS certificate errors" checked={ignoreHttps} onChange={setIgnoreHttps} />
+        <Switch label={t("execute.set.ignoreHttps")} checked={ignoreHttps} onChange={setIgnoreHttps} />
       </div>
       <div className="row">
         <div>
-          <span className="t">Full-page screenshots</span>
-          <span className="d">Capture the whole scrollable page in evidence (larger files).</span>
+          <span className="t">{t("execute.set.fullPage")}</span>
+          <span className="d">{t("execute.set.fullPageHint")}</span>
         </div>
-        <Switch label="Full-page screenshots" checked={fullPageShots} onChange={setFullPageShots} />
+        <Switch label={t("execute.set.fullPage")} checked={fullPageShots} onChange={setFullPageShots} />
       </div>
       <div className="row">
         <div>
-          <span className="t">Mask PII in screenshots</span>
-          <span className="d">Blur password, ID, account, phone, email, address and birth-date fields in evidence images.</span>
+          <span className="t">{t("execute.set.maskPii")}</span>
+          <span className="d">{t("execute.set.maskPiiHint")}</span>
         </div>
-        <Switch label="Mask PII in screenshots" checked={maskPii} onChange={setMaskPii} />
+        <Switch label={t("execute.set.maskPii")} checked={maskPii} onChange={setMaskPii} />
       </div>
       <details className="py-2" open={fixtures.length > 0 || undefined}>
         <summary className="flex min-h-9 cursor-pointer items-center font-medium text-acc">
-          Upload fixtures ({fixtures.length})
+          {t("execute.fix.title", { n: fixtures.length })}
         </summary>
-        <p className="d mt-1 text-[13px] text-mute">
-          Files the agent may attach with file inputs (max 10 MB each, 20 per run). The model only sees file names.
-        </p>
+        <p className="d mt-1 text-[13px] text-mute">{t("execute.fix.hint")}</p>
         {fixtures.length > 0 && (
           <ul className="mt-2 grid gap-1">
             {fixtures.map((f) => (
@@ -1660,17 +1672,17 @@ export default function Execute({
                   type="button"
                   className="ghost sm"
                   disabled={fixtureBusy}
-                  aria-label={`Remove fixture ${f.name}`}
+                  aria-label={t("execute.fix.removeAria", { name: f.name })}
                   onClick={() => void fixtureAction(() => api.deleteFixture(run.id, f.name))}
                 >
-                  Remove
+                  {t("execute.remove")}
                 </button>
               </li>
             ))}
           </ul>
         )}
         <label className="mt-2 flex flex-wrap items-center gap-2 text-[13.5px]">
-          <span className="sr">Add upload fixture</span>
+          <span className="sr">{t("execute.fix.add")}</span>
           <input
             type="file"
             disabled={fixtureBusy}
@@ -1692,9 +1704,9 @@ export default function Execute({
           <div className="row">
             <div>
               <label className="t" htmlFor="ex-user">
-                Test username
+                {t("execute.login.username")}
               </label>
-              <span className="d">For sites that need a login. Optional.</span>
+              <span className="d">{t("execute.login.usernameHint")}</span>
             </div>
             <input
               id="ex-user"
@@ -1707,10 +1719,10 @@ export default function Execute({
           <div className="row">
             <div>
               <label className="t" htmlFor="ex-pass">
-                Test password
+                {t("execute.login.password")}
               </label>
               <span className="d" id="ex-pass-hint">
-                Runtime only: shown as [REDACTED] to the model and never saved.
+                {t("execute.login.passwordHint")}
               </span>
             </div>
             <input
@@ -1730,7 +1742,7 @@ export default function Execute({
                   API token
                 </label>
                 <span className="d" id="ex-api-token-hint">
-                  Fills {"{{api_token}}"} in API-only checks. Runtime only, redacted in evidence.
+                  {tr("execute.login.apiTokenHint", { token: "{{api_token}}" })}
                 </span>
               </div>
               <input
@@ -1746,24 +1758,21 @@ export default function Execute({
           )}
           <details className="py-2" open={roleRows.length > 1 || undefined}>
             <summary className="flex min-h-9 cursor-pointer items-center font-medium text-acc">
-              Role logins ({roleRows.length})
+              {t("execute.roles.title", { n: roleRows.length })}
             </summary>
-            <p className="d mt-1 text-[13px] text-mute">
-              One login per persona/role. Each test logs in as its persona&apos;s account; tests that switch roles
-              (maker → checker) can use the others. Passwords are runtime only and cleared after Run.
-            </p>
+            <p className="d mt-1 text-[13px] text-mute">{t("execute.roles.hint")}</p>
             <div className="role-grid">
-              <span className="hd">Role</span>
-              <span className="hd">Username</span>
-              <span className="hd">Password</span>
+              <span className="hd">{t("execute.roles.role")}</span>
+              <span className="hd">{t("execute.roles.username")}</span>
+              <span className="hd">{t("execute.roles.password")}</span>
               {roleRows.map((role) => (
                 <div key={role} className="contents">
                   <span className="role-name mono text-[13px]">{role}</span>
                   <input
                     className="field"
                     autoComplete="off"
-                    placeholder="Username"
-                    aria-label={`Username for ${role}`}
+                    placeholder={t("execute.roles.username")}
+                    aria-label={t("execute.roles.usernameFor", { role })}
                     value={roleCreds[role]?.username ?? ""}
                     onChange={(e) => setRoleField(role, "username", e.target.value)}
                   />
@@ -1771,8 +1780,8 @@ export default function Execute({
                     className="field"
                     type="password"
                     autoComplete="new-password"
-                    placeholder="Password"
-                    aria-label={`Password for ${role}`}
+                    placeholder={t("execute.roles.password")}
+                    aria-label={t("execute.roles.passwordFor", { role })}
                     value={roleCreds[role]?.password ?? ""}
                     onChange={(e) => setRoleField(role, "password", e.target.value)}
                   />
@@ -1782,8 +1791,8 @@ export default function Execute({
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <input
                 className="field sm:w-48"
-                placeholder="Add role (e.g. approver)"
-                aria-label="New role name"
+                placeholder={t("execute.roles.addPlaceholder")}
+                aria-label={t("execute.roles.newAria")}
                 value={newRole}
                 onChange={(e) => setNewRole(e.target.value)}
                 onKeyDown={(e) => {
@@ -1794,7 +1803,7 @@ export default function Execute({
                 }}
               />
               <button type="button" className="ghost sm" onClick={addRole} disabled={!newRole.trim()}>
-                Add role
+                {t("execute.roles.add")}
               </button>
             </div>
           </details>
@@ -1805,7 +1814,7 @@ export default function Execute({
       ) : (
         <details className="py-2">
           <summary className="flex min-h-9 cursor-pointer items-center font-medium text-acc">
-            Database verification (optional)
+            {t("execute.db.optional")}
           </summary>
           <div className="rows mt-1">{dbSettingsRows}</div>
         </details>
@@ -1824,11 +1833,11 @@ export default function Execute({
         <span className="mono">{tc?.test_id ?? id}</span>
         <span>{tc?.title ?? id}</span>
         {res ? (
-          <OutcomeBadge outcome={res.outcome} extra={outcomeExtra(res)} />
+          <OutcomeBadge outcome={res.outcome} extra={outcomeExtra(res, t, locale)} />
         ) : lastStep ? (
-          <OutcomeBadge outcome="in_progress" extra={` · step ${lastStep} of ${last?.max_steps ?? maxSteps}`} />
+          <OutcomeBadge outcome="in_progress" extra={` · ${t("execute.live.stepOf", { n: lastStep, max: last?.max_steps ?? maxSteps })}`} />
         ) : (
-          <Pill icon="clock">Queued</Pill>
+          <Pill icon="clock">{t("execute.live.queued")}</Pill>
         )}
       </div>
     );
@@ -1847,33 +1856,38 @@ export default function Execute({
   const current = results.find((r) => r.test_case_id === sel) ?? notPassed[0] ?? results[0];
 
   const barSummary = allDbOnly
-    ? "Read-only database checks only"
+    ? t("execute.bar.dbOnly")
     : [
-        `Up to ${selectedCaseIds.length * maxSteps} model calls`,
-        avgCaseTokens > 0 && selectedUiCount > 0 ? `≈${fmtTokens(avgCaseTokens * selectedUiCount)} tokens` : null,
-        effectiveOrder === "sequential" ? "Sequential" : `×${concurrency} parallel`,
-        readonlyMode ? "Read-only" : null,
+        t("execute.bar.upTo", { n: selectedCaseIds.length * maxSteps }),
+        avgCaseTokens > 0 && selectedUiCount > 0
+          ? t("execute.bar.tokens", { n: fmtTokens(avgCaseTokens * selectedUiCount) })
+          : null,
+        effectiveOrder === "sequential" ? t("execute.set.sequential") : t("execute.bar.parallel", { n: concurrency }),
+        readonlyMode ? t("execute.bar.readonly") : null,
       ]
         .filter(Boolean)
         .join(" · ");
 
   return (
     <PageFrame
-      label="Step 4 of 5"
+      label={t("common.stepOf", { n: 4 })}
       title="Execute"
       lede={
         allDbOnly
-          ? `Run ${selectedCaseIds.length} of ${approved.length} approved database verification case${approved.length === 1 ? "" : "s"} with read-only SQL checks.`
-          : `Select all tests, specific stories, a category, or AI-analyzed flows from ${approved.length} approved case${approved.length === 1 ? "" : "s"}. Every step is checked against safety limits.`
+          ? t(plural(locale, approved.length, "execute.ledeDbOne", "execute.ledeDb"), {
+              n: selectedCaseIds.length,
+              total: approved.length,
+            })
+          : t(plural(locale, approved.length, "execute.ledeOne", "execute.lede"), { total: approved.length })
       }
       error={error}
       onDismissError={onDismissError}
       bar={
         live ? (
           <>
-            <BarNote>Tests are running. You can switch pages; progress continues.</BarNote>
+            <BarNote>{t("execute.bar.running")}</BarNote>
             <button type="button" className="ghost" onClick={onStop}>
-              Stop
+              {t("execute.stop")}
             </button>
           </>
         ) : pre ? (
@@ -1885,12 +1899,12 @@ export default function Execute({
               disabled={selectedCaseIds.length === 0}
               onClick={() => start(selectedCaseIds)}
             >
-              Run {selectedCaseIds.length} selected test{selectedCaseIds.length === 1 ? "" : "s"}
+              {t(plural(locale, selectedCaseIds.length, "execute.runSelectedOne", "execute.runSelected"), { n: selectedCaseIds.length })}
             </button>
           </>
         ) : (
           <>
-            <BarNote>{pickerOpenAfterResults ? barSummary : `${results.length} of ${approved.length} approved executed`}</BarNote>
+            <BarNote>{pickerOpenAfterResults ? barSummary : t("execute.bar.executed", { n: results.length, total: approved.length })}</BarNote>
             {pickerOpenAfterResults ? (
               <button
                 type="button"
@@ -1898,7 +1912,9 @@ export default function Execute({
                 disabled={selectedCaseIds.length === 0}
                 onClick={() => start(selectedCaseIds)}
               >
-                Run {selectedCaseIds.length} selected test{selectedCaseIds.length === 1 ? "" : "s"}
+                {t(plural(locale, selectedCaseIds.length, "execute.runSelectedOne", "execute.runSelected"), {
+                  n: selectedCaseIds.length,
+                })}
               </button>
             ) : (
               <>
@@ -1908,7 +1924,7 @@ export default function Execute({
                     className="ghost"
                     onClick={() => start(blocked.map((r) => r.test_case_id), { order: "parallel", stopEarly: false })}
                   >
-                    Rerun blocked ({blocked.length})
+                    {t("execute.rerun.blocked", { n: blocked.length })}
                   </button>
                 )}
                 {failed.length > 0 && blocked.length > 0 && (
@@ -1917,7 +1933,7 @@ export default function Execute({
                     className="ghost"
                     onClick={() => start(notPassed.map((r) => r.test_case_id), { order: "parallel", stopEarly: false })}
                   >
-                    Rerun failed &amp; blocked ({notPassed.length})
+                    {t("execute.rerun.failedBlocked", { n: notPassed.length })}
                   </button>
                 )}
                 {failed.length > 0 && blocked.length === 0 && (
@@ -1926,7 +1942,7 @@ export default function Execute({
                     className="ghost"
                     onClick={() => start(failed.map((r) => r.test_case_id), { order: "parallel", stopEarly: false })}
                   >
-                    Rerun failed ({failed.length})
+                    {t("execute.rerun.failed", { n: failed.length })}
                   </button>
                 )}
                 <button
@@ -1934,10 +1950,10 @@ export default function Execute({
                   className="ghost"
                   onClick={() => setPickerOpenAfterResults(true)}
                 >
-                  Select batch to run
+                  {t("execute.selectBatch")}
                 </button>
                 <button type="button" className="primary" onClick={onContinue}>
-                  Continue to sign-off
+                  {t("execute.continue")}
                 </button>
               </>
             )}
@@ -1948,15 +1964,13 @@ export default function Execute({
       {pre && (
         <>
           {selectionPanel}
-          <h2 className="h2">Run settings</h2>
+          <h2 className="h2">{t("execute.runSettings")}</h2>
           {settings}
-          <h2 className="h2">Results</h2>
+          <h2 className="h2">{t("execute.results")}</h2>
           <div className="empty">
             <Icon name="clock" />
             <span>
-              {allDbOnly
-                ? "No results yet. Read-only SQL checks run directly against the selected database target."
-                : `No results yet. Each browser test takes up to ${maxSteps} model calls.`}
+              {allDbOnly ? t("execute.noResultsDb") : t("execute.noResults", { n: maxSteps })}
             </span>
           </div>
         </>
@@ -1965,27 +1979,27 @@ export default function Execute({
       {live && (
         <>
           <div className="status-line" aria-live="polite">
-            <b>Running</b>
-            <span>{fmtElapsed(now - liveSince)} elapsed</span>
+            <b>{t("common.status.running")}</b>
+            <span>{t("execute.live.elapsed", { time: fmtElapsed(now - liveSince) })}</span>
+            <span>{t("execute.live.done", { n: doneLive, total: planIds.length })}</span>
+            {liveTokens > 0 && <span>{t("execute.live.tokens", { n: fmtTokens(liveTokens) })}</span>}
             <span>
-              {doneLive} of {planIds.length} done
-            </span>
-            {liveTokens > 0 && <span>{fmtTokens(liveTokens)} tokens</span>}
-            <span>
-              {effectiveOrder === "sequential" ? "Sequential (×1)" : `${concurrency} runner${concurrency === "1" ? "" : "s"}`}
+              {effectiveOrder === "sequential"
+                ? t("execute.live.sequential")
+                : t(plural(locale, Number(concurrency), "execute.live.runnerOne", "execute.live.runners"), { n: concurrency })}
             </span>
           </div>
           <div
             className="prog"
             role="progressbar"
-            aria-label="Execution progress"
+            aria-label={t("execute.live.progress")}
             aria-valuemin={0}
             aria-valuemax={planIds.length}
             aria-valuenow={doneLive}
           >
             <i style={{ width: `${planIds.length ? (doneLive / planIds.length) * 100 : 0}%` }} />
           </div>
-          <h2 className="h2">Results</h2>
+          <h2 className="h2">{t("execute.results")}</h2>
           <div className="rows">{liveRows}</div>
         </>
       )}
@@ -1996,8 +2010,7 @@ export default function Execute({
             <div className="banner info" role="status">
               <Icon name="sparkle" />
               <span className="flex-1">
-                {results.length} of {approved.length} approved tests have results ({notRunCount} not run yet). Pick
-                another story, category, or AI flow to continue incrementally.
+                {t("execute.partial", { n: results.length, total: approved.length, notRun: notRunCount })}
               </span>
               <button
                 type="button"
@@ -2007,7 +2020,7 @@ export default function Execute({
                   setPickerOpenAfterResults(true);
                 }}
               >
-                Select next batch
+                {t("execute.selectNext")}
               </button>
             </div>
           )}
@@ -2015,17 +2028,17 @@ export default function Execute({
           {pickerOpenAfterResults && (
             <div className="cov-box mb-6">
               <div className="mb-2 flex items-center justify-between gap-2">
-                <span className="font-semibold text-ink">Select &amp; run next batch</span>
+                <span className="font-semibold text-ink">{t("execute.nextBatch")}</span>
                 <button
                   type="button"
                   className="ghost sm"
                   onClick={() => setPickerOpenAfterResults(false)}
                 >
-                  Hide picker
+                  {t("execute.hidePicker")}
                 </button>
               </div>
               {selectionPanel}
-              <h2 className="h2">Run settings</h2>
+              <h2 className="h2">{t("execute.runSettings")}</h2>
               {settings}
             </div>
           )}
@@ -2033,10 +2046,10 @@ export default function Execute({
           <div className="exec-grid">
             <section aria-labelledby="res-h">
               <h2 className="h2 mt-0" id="res-h">
-                Results
+                {t("execute.results")}
               </h2>
               <p className="hint">
-                {results.length - notPassed.length} of {results.length} passed. Select a test to see its evidence.
+                {t("execute.passedOf", { n: results.length - notPassed.length, total: results.length })}
               </p>
               <div className="rows">
                 {results.map((r) => {
@@ -2051,7 +2064,7 @@ export default function Execute({
                     >
                       <span className="mono">{r.test_id}</span>
                       <span>{tc?.title ?? r.test_id}</span>
-                      <OutcomeBadge outcome={r.outcome} extra={outcomeExtra(r)} />
+                      <OutcomeBadge outcome={r.outcome} extra={outcomeExtra(r, t, locale)} />
                     </button>
                   );
                 })}
@@ -2062,7 +2075,7 @@ export default function Execute({
           {!pickerOpenAfterResults && (
             <details className="mt-8">
               <summary className="flex min-h-9 cursor-pointer items-center font-medium text-acc">
-                Run settings for reruns
+                {t("execute.rerunSettings")}
               </summary>
               {settings}
             </details>
