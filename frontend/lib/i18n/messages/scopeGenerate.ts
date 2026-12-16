@@ -186,7 +186,7 @@ export const id: Record<keyof typeof en, string> = {
   "scopeGenerate.gen.importedBodyMany": "{n} test case siap di-review dan dieksekusi. Anda tetap bisa memulai generate AI dari Langkah 1 (Scope) untuk menggantinya.",
   "scopeGenerate.gen.empty": "Belum ada yang di-generate. Mulai dari langkah Scope.",
   "scopeGenerate.gen.finished": "Selesai",
-  "scopeGenerate.gen.interrupted": "Terputus",
+  "scopeGenerate.gen.interrupted": "Interrupted",
   "scopeGenerate.gen.elapsed": "{time} berlalu",
   "scopeGenerate.gen.agentsDone": "{done} dari {total} agent selesai",
   "scopeGenerate.gen.watch": "Pantau di Hive",
