@@ -324,7 +324,7 @@ def test_api_flow_endpoints_and_sequential_stop_on_failure(tmp_path: Path) -> No
     app.dependency_overrides[get_agent_builder] = lambda: (lambda _dir: _StubBrowserAgent())
 
     try:
-        with TestClient(app) as client:
+        with TestClient(app, base_url="http://localhost") as client:
             import asyncio
 
             asyncio.run(test_db.init())

@@ -20,6 +20,7 @@ import { errorMessage, Icon, LanguageSwitcher, PageFrame, prefs } from "@/compon
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import Sidebar, { type StepNavItem } from "@/components/Sidebar";
 import HiveDrawer from "@/components/HiveDrawer";
+import TokenGate from "@/components/TokenGate";
 import ImportTestCasesModal from "@/components/ImportTestCasesModal";
 import NewRun from "@/components/steps/NewRun";
 import Scope from "@/components/steps/Scope";
@@ -783,6 +784,8 @@ export default function Workspace() {
           onCommitted={onImportCommitted}
         />
       )}
+
+      <TokenGate />
 
       <div className="sr" aria-live="polite">
         {announce}

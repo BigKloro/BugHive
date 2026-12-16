@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 from dotenv import dotenv_values
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.db_verify.guardrails import DbGuardrailError, detect_db_engine, mask_dsn
@@ -84,6 +84,7 @@ class Settings(BaseSettings):
         env_file=str(PROJECT_ROOT / ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,  # a bad secret must not be printed in the startup error
     )
 
     llm_provider: CLIProvider = "claude_code"
@@ -116,8 +117,18 @@ class Settings(BaseSettings):
 
     db_profiles_json: str = ""
 
-    # Comma-separated extra browser origins (e.g. a dev tunnel URL) allowed by CORS.
+    # Comma-separated extra origins (e.g. dev tunnel URLs) allowed by CORS and as API hosts.
     bughive_extra_origins: str = ""
+    # When set, every API request needs `Authorization: Bearer <token>`.
+    bughive_api_token: SecretStr = SecretStr("")
+
+    @field_validator("bughive_api_token")
+    @classmethod
+    def _strong_token(cls, v: SecretStr) -> SecretStr:
+        token = v.get_secret_value().strip()
+        if token and (len(token) < 24 or not token.isascii()):
+            raise ValueError("BUGHIVE_API_TOKEN must be at least 24 ASCII characters")
+        return SecretStr(token)
 
     @property
     def extra_origins(self) -> list[str]:

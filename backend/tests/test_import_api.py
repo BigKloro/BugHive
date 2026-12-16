@@ -536,7 +536,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         get_artifacts_dir: lambda: artifacts,
         get_agent_builder: lambda: lambda d: _PassingBrowserAgent(d, tmp_path),
     }
-    yield TestClient(app)
+    yield TestClient(app, base_url="http://localhost")
     app.dependency_overrides = {}
     _DRIVE_PREVIEW_CACHE.clear()
 

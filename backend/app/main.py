@@ -37,6 +37,7 @@ from app.browser.api_logs import ApiCheckSpec, evaluate_api_checks
 from app.browser.guardrails import allowed_hosts_for_url, origin_for_url, sanitize_captured_vars
 from app.browser.playbook import SitePlaybook
 from app.browser.schemas import BrowserRunRequest, BrowserRunResult, RoleCredential
+from app.core.access import LOCAL_ORIGINS, AccessGuardMiddleware
 from app.core.cli_llm import create_cli_model
 from app.core.config import (
     ModelPairingConfig,
@@ -168,13 +169,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="BugHive", version="0.1.0", lifespan=lifespan)
+# Added before CORS so CORS stays outermost: preflights pass and 401/403 carry CORS headers.
+app.add_middleware(AccessGuardMiddleware, settings=get_settings())
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000", *get_settings().extra_origins],
+    allow_origins=[*LOCAL_ORIGINS, *get_settings().extra_origins],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Content-Disposition"],
+    expose_headers=["Content-Disposition", "WWW-Authenticate"],
 )
 
 

@@ -212,7 +212,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         get_agent_builder: lambda: lambda d: FakeApiAgent(d, tmp_path),
     }
     try:
-        yield TestClient(app)
+        yield TestClient(app, base_url="http://localhost")
     finally:
         app.dependency_overrides = {}
         get_settings.cache_clear()

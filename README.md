@@ -104,6 +104,8 @@ Settings come from environment variables or `.env` (see [`.env.example`](.env.ex
 | `LLM_PROVIDER` | `claude_code` or `agy` |
 | `WORKER_MODEL`, `REVIEWER_MODEL`, `BROWSER_MODEL`, `SIGNOFF_MODEL` | Default model for each role. Each run can override the provider and models in the UI. |
 | `QDRANT_LOCAL_PATH`, `SQLITE_DB_PATH`, `FASTEMBED_CACHE_PATH` | Where local data is stored |
+| `BUGHIVE_EXTRA_ORIGINS` | Extra frontend and backend URLs to accept, such as tunnels. Refused until `BUGHIVE_API_TOKEN` is set. |
+| `BUGHIVE_API_TOKEN` | Optional, at least 24 characters. Every API request then needs `Authorization: Bearer <token>`; the UI asks for it once per tab. |
 
 ## Tests and checks
 
@@ -161,7 +163,7 @@ data/corpus/          200 synthetic SauceDemo requirement documents
 - **Prompt size limit with `agy`.** `agy` receives the prompt as a command-line argument, and Windows caps a command line at about 32K characters, so very large prompts (for example a browser step on a big page) can fail with `agy`. `claude` reads the prompt from stdin and has no such limit.
 - **Strict host allowlist.** Sites that load scripts or styles from other domains (CDNs, login providers) may not work unless you add those hosts to the run.
 - **No CAPTCHA or multi-factor login support.**
-- **Single-user and local.** There is no authentication on the API; run it on your own machine only.
+- **Single-user and local.** By default the API has no login and answers only on `localhost`. `BUGHIVE_API_TOKEN` adds one shared token for tunnel access, not user accounts: anyone holding it has full control.
 - **Synthetic demo data.** The bundled requirement documents describe SauceDemo and were generated for this project.
 
 ## Versioning & License
