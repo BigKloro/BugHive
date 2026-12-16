@@ -1,6 +1,6 @@
 # BugHive — Bahasa Indonesia Language Switcher Plan (`EN / ID`)
 
-> **Status:** `IN PROGRESS` (Milestones 1–3 shipped)
+> **Status:** `COMPLETED` (PRs #18–#20, 2026-12-16)
 
 ## Goal Description
 
@@ -23,8 +23,8 @@ Add a fast, strictly typed **English (`en`) / Bahasa Indonesia (`id`) language s
 
 ## User Review Required
 
-> [!IMPORTANT]
-> **Remaining UX detail to confirm before implementation:**
+> [!NOTE]
+> **Implemented as proposed:**
 > - **LLM regeneration instructions & demo specs stay English:** In [page.tsx](file:///d:/PROJECTS/BugHive/frontend/app/page.tsx), the 4 quick-preset buttons in the Regenerate modal get translated button labels (e.g., `"Perketat assertion"`), while the underlying `instruction` prompt sent to the LLM stays English. Similarly, `PRESETS[*].hint` translates in the UI, while `PRESETS[*].sampleSpec` stays English because the demo target sites (`SauceDemo`, `Toolshop`, `UI Playground`) are in English.
 
 ---
@@ -199,7 +199,7 @@ Each domain file exports `en` (with `as const`) and `id: Record<keyof typeof en,
 
 ---
 
-### Milestone 4 — Docs & Project Context Update (`PLANNED`)
+### Milestone 4 — Docs & Project Context Update (`COMPLETED`)
 
 #### [MODIFY] [I18N_PLAN.md](file:///d:/PROJECTS/BugHive/docs/I18N_PLAN.md)
 - Update milestone statuses to `COMPLETED` with real verification outputs.
