@@ -116,6 +116,8 @@ select.pick option { background: var(--raise); color: var(--ink); }
 .seg button { border: 0; background: none; min-height: 34px; padding: 5px 13px; border-radius: 7px; cursor: pointer; color: var(--mute); }
 .seg button[aria-checked="true"] { background: var(--acc-soft); color: var(--ink); font-weight: 600; }
 .seg button[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
+.seg.sm { border-radius: 8px; flex-wrap: nowrap; }
+.seg.sm button { min-height: 28px; padding: 3px 8px; font-size: 12.5px; line-height: 1.2; }
 .sw { width: 46px; height: 28px; border-radius: 14px; background: var(--border); border: 0; position: relative; cursor: pointer; flex: none; }
 .sw::after { content: ""; position: absolute; top: 4px; left: 4px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3); transition: transform 0.15s; }
 .sw[aria-checked="true"] { background: var(--acc); }

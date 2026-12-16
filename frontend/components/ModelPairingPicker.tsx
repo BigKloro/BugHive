@@ -3,12 +3,13 @@
 import { useId } from "react";
 import type { ModelPairing, ProviderCatalog, ProviderId, RoleModelKey } from "@/types/api";
 import { Icon, Segmented } from "@/components/ui";
+import { useI18n, type MessageKey } from "@/lib/i18n";
 
-const ROLES: { key: RoleModelKey; label: string; hint: string }[] = [
-  { key: "worker_model", label: "Test writers", hint: "Draft the test cases." },
-  { key: "reviewer_model", label: "QA reviewer", hint: "Checks and sends cases back." },
-  { key: "browser_model", label: "Browser agent", hint: "Drives the browser, up to 15 calls per test." },
-  { key: "signoff_model", label: "Sign-off author", hint: "Writes the summary text only." },
+const ROLES: { key: RoleModelKey; label: MessageKey; hint: MessageKey }[] = [
+  { key: "worker_model", label: "picker.role.worker", hint: "picker.role.workerHint" },
+  { key: "reviewer_model", label: "picker.role.reviewer", hint: "picker.role.reviewerHint" },
+  { key: "browser_model", label: "picker.role.browser", hint: "picker.role.browserHint" },
+  { key: "signoff_model", label: "picker.role.signoff", hint: "picker.role.signoffHint" },
 ];
 
 // Effort lives in the model id: Claude Code `claude-sonnet-5-5:high` (-> --effort), agy `gemini-4-neon-high`.
@@ -37,6 +38,7 @@ interface Props {
 
 export default function ModelPairingPicker({ catalog, value, onChange, disabled }: Props) {
   const id = useId();
+  const { t } = useI18n();
   const provider = catalog.providers.find((p) => p.id === value.provider);
 
   const switchProvider = (pid: ProviderId) => {
@@ -66,13 +68,11 @@ export default function ModelPairingPicker({ catalog, value, onChange, disabled 
     <div className="rows">
       <div className="row">
         <div>
-          <span className="t">Provider</span>
-          <span className="d">
-            {provider?.available ? "Local CLI found and ready." : "Not found on PATH. Install it and log in first."}
-          </span>
+          <span className="t">{t("picker.provider")}</span>
+          <span className="d">{t(provider?.available ? "picker.providerReady" : "picker.providerMissing")}</span>
         </div>
         <Segmented
-          label="Provider"
+          label={t("picker.provider")}
           options={catalog.providers.map((p) => [p.id, p.label] as const)}
           value={value.provider}
           onChange={switchProvider}
@@ -83,25 +83,21 @@ export default function ModelPairingPicker({ catalog, value, onChange, disabled 
         <div className="row stack">
           <div className="banner warn m-0">
             <Icon name="warn" />
-            <span>
-              Google may suspend Antigravity access for heavy automated use. Runs on agy use one browser runner at a time. Prefer Claude Code for
-              the browser agent and keep runs small.
-            </span>
+            <span>{t("picker.agyWarn")}</span>
           </div>
         </div>
       )}
       {effortOptions.length > 1 && (
         <div className="row">
           <div>
-            <span className="t">Effort</span>
+            <span className="t">{t("picker.effort")}</span>
             <span className="d">
-              {currentEffort === "mixed" ? "Roles use different levels. Pick one to set all four." : "Sets all four roles. Change a role below to override it."}{" "}
-              Models without that level keep theirs.
+              {t(currentEffort === "mixed" ? "picker.effortMixed" : "picker.effortAll")} {t("picker.effortKeep")}
             </span>
           </div>
           <Segmented
-            label="Effort"
-            options={effortOptions.map((e) => [e, EFFORT_LABEL[e]] as const)}
+            label={t("picker.effort")}
+            options={effortOptions.map((e) => [e, e === "recommended" ? t("picker.effort.recommended") : EFFORT_LABEL[e]] as const)}
             value={currentEffort === "mixed" ? null : currentEffort}
             onChange={setEffort}
             disabled={disabled ? effortOptions : []}
@@ -115,9 +111,9 @@ export default function ModelPairingPicker({ catalog, value, onChange, disabled 
           <div className="row" key={r.key}>
             <div>
               <label className="t" htmlFor={`${id}-${r.key}`}>
-                {r.label}
+                {t(r.label)}
               </label>
-              <span className="d">{r.hint}</span>
+              <span className="d">{t(r.hint)}</span>
             </div>
             <select
               id={`${id}-${r.key}`}

@@ -16,7 +16,8 @@ import type {
 } from "@/types/api";
 import { api, downloadBlob } from "@/lib/api";
 import { applyEvent, emptyView, SIGNOFF_AGENT, viewFromRun, type SwarmView } from "@/lib/swarm";
-import { errorMessage, Icon, PageFrame, prefs } from "@/components/ui";
+import { errorMessage, Icon, LanguageSwitcher, PageFrame, prefs } from "@/components/ui";
+import { useI18n, type MessageKey } from "@/lib/i18n";
 import Sidebar, { type StepNavItem } from "@/components/Sidebar";
 import HiveDrawer from "@/components/HiveDrawer";
 import ImportTestCasesModal from "@/components/ImportTestCasesModal";
@@ -35,28 +36,24 @@ type Route =
 type Live = { runId: string; kind: "generate" | "execute"; since: number; ctrl: AbortController; plan: string[] };
 
 const STEPS = ["Scope", "Generate", "Review", "Execute", "Sign-off"] as const;
-const LOCK_WHY: Record<number, string> = {
-  2: "Locked: set the scope and generate first",
-  3: "Locked: generate or import test cases first",
-  4: "Locked: approve at least one case first",
-  5: "Locked: run the tests first",
-};
+const LOCK_WHY: Record<number, MessageKey> = { 2: "shell.lock2", 3: "shell.lock3", 4: "shell.lock4", 5: "shell.lock5" };
 
-const REGEN_PRESETS: ReadonlyArray<{ label: string; instruction: string }> = [
+// Labels translate; the instruction sent to the LLM stays English.
+const REGEN_PRESETS: ReadonlyArray<{ label: MessageKey; instruction: string }> = [
   {
-    label: "Tighten assertions",
+    label: "shell.regen.tighten",
     instruction: "Make the expected observable assertion concrete and unambiguously verifiable with exact visible text, URL, count, or state.",
   },
   {
-    label: "Add negative / edge check",
+    label: "shell.regen.negative",
     instruction: "Focus on an invalid input, boundary condition, or error handling path with a clear expected error state.",
   },
   {
-    label: "Align to target persona",
+    label: "shell.regen.persona",
     instruction: "Tailor preconditions, permissions, and navigation steps specifically for the configured test persona.",
   },
   {
-    label: "Simplify browser steps",
+    label: "shell.regen.simplify",
     instruction: "Simplify the navigation goal into fewer, clearer browser actions that complete reliably within the 15-step cap.",
   },
 ];
@@ -100,6 +97,7 @@ function maxStep(run: Run, live: Live | null, stopped: string | null): number {
 }
 
 export default function Workspace() {
+  const { t } = useI18n();
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [offline, setOffline] = useState(false);
   const [catalog, setCatalog] = useState<ProviderCatalog | null>(null);
@@ -250,8 +248,8 @@ export default function Workspace() {
     setLive(null);
     if (aborted) {
       setStopped(current.id);
-      setAnnounce(kind === "generate" ? "Generation stopped" : "Execution stopped");
-    } else setAnnounce(kind === "generate" ? "Test cases ready for review" : "All tests finished");
+      setAnnounce(t(kind === "generate" ? "shell.announce.genStopped" : "shell.announce.execStopped"));
+    } else setAnnounce(t(kind === "generate" ? "shell.announce.genReady" : "shell.announce.execDone"));
     if (kind === "generate") setGenCount((n) => n + 1);
     try {
       // Backend resets a disconnected run's status asynchronously; a short wait avoids reading a stale "generating".
@@ -264,7 +262,7 @@ export default function Workspace() {
 
   const generate = (current: Run) => {
     if (live) return;
-    if (current.test_cases.length > 0 && !window.confirm("Generating again replaces the current test cases and their results. Continue?")) return;
+    if (current.test_cases.length > 0 && !window.confirm(t("shell.confirm.regenerate"))) return;
     go(`#/run/${current.id}/2`);
     void stream(current, "generate", [], (signal) => api.generate(current.id, onStreamEvent, signal), emptyView());
   };
@@ -294,10 +292,10 @@ export default function Workspace() {
     void refreshRuns();
     if (nextAction === "review") {
       go(`#/run/${updatedRun.id}/3`);
-      setAnnounce("Imported test cases ready for review");
+      setAnnounce(t("shell.announce.importReview"));
     } else if (execReq) {
       go(`#/run/${updatedRun.id}/4`);
-      setAnnounce("Imported test cases — starting execution");
+      setAnnounce(t("shell.announce.importExecute"));
       execute(updatedRun, execReq, viewFromRun(updatedRun));
     }
   };
@@ -363,7 +361,7 @@ export default function Workspace() {
       if (runRef.current?.id === runId) showRun(updated);
       setRegenCount((n) => n + 1);
       setRegenTarget(null);
-      setAnnounce(`Regenerated ${tc.test_id}`);
+      setAnnounce(t("shell.announce.regenerated", { id: tc.test_id }));
       void refreshRuns();
     } catch (e) {
       setError(errorMessage(e));
@@ -394,10 +392,10 @@ export default function Workspace() {
         setView((v) =>
           applyEvent(v, { event: "swarm.agent_status", data: { agent: SIGNOFF_AGENT, role: "Sign-Off Author", model, status: s, detail, timestamp: new Date().toISOString() } }),
         );
-      status("working", "Computing verdict, RTM and defect log from execution records…");
+      status("working", t("shell.signoff.computing"));
       try {
         const report = await api.signoff(current.id);
-        status("done", `Verdict ${report.verdict}`);
+        status("done", t("shell.signoff.verdict", { v: report.verdict }));
       } catch (e) {
         status("failed", errorMessage(e));
         throw e;
@@ -406,7 +404,7 @@ export default function Workspace() {
     });
 
   const deleteRun = (current: Run) => {
-    if (!window.confirm(`Delete run "${current.title}" and its screenshots?`)) return;
+    if (!window.confirm(t("shell.confirm.deleteRun", { title: current.title }))) return;
     void guard("delete", async () => {
       await api.deleteRun(current.id);
       setRun(null);
@@ -483,7 +481,7 @@ export default function Workspace() {
   const navSteps: StepNavItem[] = STEPS.map((label, i) => {
     const n = i + 1;
     const state = n > max ? "locked" : n < max || allDone ? "done" : "cur";
-    return { n, label, state, why: LOCK_WHY[n] };
+    return { n, label, state, why: LOCK_WHY[n] && t(LOCK_WHY[n]) };
   });
   const liveRuns: Record<string, Live["kind"]> = live ? { [live.runId]: live.kind } : {};
   const mineLive = current && live?.runId === current.id ? live : null;
@@ -524,8 +522,8 @@ export default function Workspace() {
     );
   } else if (route?.page === "run" && !current) {
     content = (
-      <PageFrame label="Run" title="Loading run…" {...errorProps}>
-        <p className="hint">Fetching the run from the backend.</p>
+      <PageFrame label={t("shell.run")} title={t("shell.loadingRun")} {...errorProps}>
+        <p className="hint">{t("shell.fetchingRun")}</p>
       </PageFrame>
     );
   } else if (current && step !== null) {
@@ -617,9 +615,9 @@ export default function Workspace() {
 
   const crumb =
     route?.page === "settings" ? (
-      <b>Settings</b>
+      <b>{t("shell.settings")}</b>
     ) : route?.page === "new" ? (
-      <b>New run</b>
+      <b>{t("shell.newRun")}</b>
     ) : current && step ? (
       <>
         {current.title} <span className="text-faint">/</span>{" "}
@@ -660,23 +658,26 @@ export default function Workspace() {
         <main className={`main ${wide ? "wide" : ""}`} inert={hiveOpen || (mobile && sideOpen) || modalOpen}>
           <div className="top">
             <div className="wrap flex min-h-14 items-center gap-3">
-              <button ref={menuBtn} type="button" className="menu" aria-label="Open sidebar" aria-controls="sidebar" aria-expanded={sideOpen} onClick={() => setSideOpen(true)}>
+              <button ref={menuBtn} type="button" className="menu" aria-label={t("shell.openSidebar")} aria-controls="sidebar" aria-expanded={sideOpen} onClick={() => setSideOpen(true)}>
                 <Icon name="menu" size={20} />
               </button>
-              <div className="truncate text-[13.5px] text-mute [&_b]:font-semibold [&_b]:text-ink">{crumb}</div>
-              <button
-                ref={hiveBtn}
-                type="button"
-                className="ghost ml-auto"
-                aria-expanded={hiveOpen}
-                aria-controls="hive"
-                aria-label={live ? "Hive, live activity" : "Hive"}
-                onClick={() => setHiveOpen(true)}
-              >
-                <Icon name="hex" />
-                Hive
-                {mineLive && <span className="live-badge">Live</span>}
-              </button>
+              <div className="min-w-0 truncate text-[13.5px] text-mute [&_b]:font-semibold [&_b]:text-ink">{crumb}</div>
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                <LanguageSwitcher compact />
+                <button
+                  ref={hiveBtn}
+                  type="button"
+                  className="ghost"
+                  aria-expanded={hiveOpen}
+                  aria-controls="hive"
+                  aria-label={live ? t("shell.hiveLive") : "Hive"}
+                  onClick={() => setHiveOpen(true)}
+                >
+                  <Icon name="hex" />
+                  Hive
+                  {mineLive && <span className="live-badge">{t("shell.live")}</span>}
+                </button>
+              </div>
             </div>
           </div>
           {content}
@@ -698,12 +699,12 @@ export default function Workspace() {
             <div className="modal">
               <div className="modal-head">
                 <span id="regen-title">
-                  Regenerate <span className="mono">{regenTarget.tc.test_id}</span>
+                  {t("shell.regen.title")} <span className="mono">{regenTarget.tc.test_id}</span>
                 </span>
                 <button
                   type="button"
                   className="icon-btn"
-                  aria-label="Close regenerate dialog"
+                  aria-label={t("shell.regen.close")}
                   disabled={regeneratingId !== null}
                   onClick={() => setRegenTarget(null)}
                 >
@@ -721,7 +722,7 @@ export default function Workspace() {
                     <b className="text-ink">{regenTarget.tc.title}</b>
                   </div>
                   <div>
-                    <div className="mb-1.5 text-[13px] font-medium text-mute">Quick presets</div>
+                    <div className="mb-1.5 text-[13px] font-medium text-mute">{t("shell.regen.presets")}</div>
                     <div className="flex flex-wrap gap-1.5">
                       {REGEN_PRESETS.map((p) => (
                         <button
@@ -732,19 +733,19 @@ export default function Workspace() {
                           disabled={regeneratingId !== null}
                           onClick={() => setRegenInstruction(p.instruction)}
                         >
-                          {p.label}
+                          {t(p.label)}
                         </button>
                       ))}
                     </div>
                   </div>
                   <label className="grid gap-1.5 text-[13.5px] text-mute">
-                    <span>Instruction (optional, max 500 chars)</span>
+                    <span>{t("shell.regen.instruction")}</span>
                     <textarea
                       ref={regenInputRef}
                       className="field min-h-24"
                       maxLength={500}
                       disabled={regeneratingId !== null}
-                      placeholder="Leave blank to sharpen the navigation goal and assertions, or describe what to change…"
+                      placeholder={t("shell.regen.placeholder")}
                       value={regenInstruction}
                       onChange={(e) => setRegenInstruction(e.target.value)}
                     />
@@ -757,11 +758,11 @@ export default function Workspace() {
                     disabled={regeneratingId !== null}
                     onClick={() => setRegenTarget(null)}
                   >
-                    Cancel
+                    {t("common.cancel")}
                   </button>
                   <button type="submit" className="primary" disabled={regeneratingId !== null}>
                     <Icon name={regeneratingId ? "spin" : "sparkle"} />
-                    {regeneratingId ? "Regenerating…" : "Regenerate case"}
+                    {regeneratingId ? t("shell.regen.busy") : t("shell.regen.submit")}
                   </button>
                 </div>
               </form>
