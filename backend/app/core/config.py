@@ -116,6 +116,13 @@ class Settings(BaseSettings):
 
     db_profiles_json: str = ""
 
+    # Comma-separated extra browser origins (e.g. a dev tunnel URL) allowed by CORS.
+    bughive_extra_origins: str = ""
+
+    @property
+    def extra_origins(self) -> list[str]:
+        return [o.strip().rstrip("/") for o in self.bughive_extra_origins.split(",") if o.strip()]
+
     @property
     def jira_enabled(self) -> bool:
         return bool(
