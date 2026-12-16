@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import type { CreateRunRequest, Preset, ProviderCatalog } from "@/types/api";
 import { PRESET_OPTIONS, PRESETS } from "@/lib/presets";
 import { BarNote, PageFrame, prefs, Segmented } from "@/components/ui";
+import { useI18n } from "@/lib/i18n";
 
 interface Props {
   catalog: ProviderCatalog | null;
@@ -15,6 +16,7 @@ interface Props {
 }
 
 export default function NewRun({ catalog, busy, error, onDismissError, onCreate, onCancel }: Props) {
+  const { t } = useI18n();
   const [title, setTitle] = useState("");
   const [preset, setPreset] = useState<Preset>("saucedemo");
   const [url, setUrl] = useState("");
@@ -37,23 +39,24 @@ export default function NewRun({ catalog, busy, error, onDismissError, onCreate,
     onCreate(req);
   };
 
+  const presetOptions = PRESET_OPTIONS.map(([v, l]) => [v, v === "custom" ? t("scopeGenerate.preset.custom") : l] as const);
   const urlOk = preset !== "custom" || /^https?:\/\/\S+/.test(url.trim());
 
   return (
     <PageFrame
-      label="New run"
-      title="Start a test run"
-      lede="Name it and pick a target. You'll add requirements on the next page."
+      label={t("scopeGenerate.new.label")}
+      title={t("scopeGenerate.new.title")}
+      lede={t("scopeGenerate.new.lede")}
       error={error}
       onDismissError={onDismissError}
       bar={
         <>
           <BarNote />
           <button type="button" className="ghost" onClick={onCancel}>
-            Cancel
+            {t("common.cancel")}
           </button>
           <button type="submit" form="new-run" className="primary" disabled={busy || !catalog || !urlOk}>
-            {busy ? "Creating…" : "Create run"}
+            {busy ? t("scopeGenerate.new.creating") : t("scopeGenerate.new.create")}
           </button>
         </>
       }
@@ -62,32 +65,32 @@ export default function NewRun({ catalog, busy, error, onDismissError, onCreate,
         <div className="row">
           <div>
             <label className="t" htmlFor="nr-title">
-              Name
+              {t("scopeGenerate.name")}
             </label>
-            <span className="d">Shown in the sidebar.</span>
+            <span className="d">{t("scopeGenerate.new.nameHint")}</span>
           </div>
-          <input id="nr-title" className="field sm:w-72" value={title} maxLength={200} placeholder={`e.g. ${meta.defaultTitle}`} onChange={(e) => setTitle(e.target.value)} />
+          <input id="nr-title" className="field sm:w-72" value={title} maxLength={200} placeholder={t("scopeGenerate.new.namePlaceholder", { example: meta.defaultTitle })} onChange={(e) => setTitle(e.target.value)} />
         </div>
         <div className="row">
           <div>
-            <span className="t">Target</span>
-            <span className="d">{meta.hint}</span>
+            <span className="t">{t("scopeGenerate.target")}</span>
+            <span className="d">{t(meta.hintKey)}</span>
           </div>
-          <Segmented label="Target" options={PRESET_OPTIONS} value={preset} onChange={setPreset} />
+          <Segmented label={t("scopeGenerate.target")} options={presetOptions} value={preset} onChange={setPreset} />
         </div>
         {preset === "custom" && (
           <div className="row">
             <div>
               <label className="t" htmlFor="nr-url">
-                Target URL
+                {t("scopeGenerate.targetUrl")}
               </label>
-              <span className="d">Must start with http:// or https://</span>
+              <span className="d">{t("scopeGenerate.new.urlHint")}</span>
             </div>
             <input id="nr-url" className="field sm:w-72" type="url" required placeholder="https://staging.example.com" value={url} onChange={(e) => setUrl(e.target.value)} />
           </div>
         )}
       </form>
-      {!catalog && <p className="hint mt-4">Loading providers from the backend…</p>}
+      {!catalog && <p className="hint mt-4">{t("scopeGenerate.new.loadingProviders")}</p>}
     </PageFrame>
   );
 }

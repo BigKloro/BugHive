@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import { PRESET_OPTIONS, PRESETS } from "@/lib/presets";
 import ModelPairingPicker from "@/components/ModelPairingPicker";
 import { BarNote, errorMessage, Icon, PageFrame, prefs, Segmented, Switch } from "@/components/ui";
+import { plural, useI18n } from "@/lib/i18n";
 
 // Mirrors backend/app/rag/schemas.py parse_pasted_spec: one requirement per non-empty section.
 const REQ_ID = /\b((?:REQ|PRD|US|SPEC|VAL|POL|BUG|FR|NFR)-[A-Z0-9]+(?:-[A-Z0-9]+)?)\b/i;
@@ -109,6 +110,7 @@ export default function Scope({
   onGenerate,
   onDelete,
 }: Props) {
+  const { t, tr, locale, intlLocale } = useI18n();
   const [d, setDraft] = useState<Draft>(() => fromRun(run));
   const [edited, setEdited] = useState(false);
   const [save, setSave] = useState<"saved" | "saving" | "error">("saved");
@@ -161,13 +163,19 @@ export default function Scope({
         change({ pasted_spec: res.markdown });
         setImportedMeta({ title: res.title || file.name.replace(/\.pdf$/i, ""), charCount: res.char_count });
         setImportWarnings(res.warnings);
-        setImportNotice(`Imported ${res.filename} (${res.page_count} page${res.page_count === 1 ? "" : "s"}, ${res.char_count.toLocaleString()} chars).`);
+        setImportNotice(
+          t(plural(locale, res.page_count, "scopeGenerate.scope.importedPdfOne", "scopeGenerate.scope.importedPdfMany"), {
+            file: res.filename,
+            pages: res.page_count,
+            chars: res.char_count.toLocaleString(intlLocale),
+          }),
+        );
       } else {
         const text = await file.text();
         change({ pasted_spec: text });
         const stem = file.name.replace(/\.[^.]+$/, "");
         setImportedMeta({ title: stem, charCount: text.length });
-        setImportNotice(`Loaded ${file.name} (${text.length.toLocaleString()} chars).`);
+        setImportNotice(t("scopeGenerate.scope.loadedFile", { file: file.name, chars: text.length.toLocaleString(intlLocale) }));
       }
     } catch (err) {
       setImportError(errorMessage(err));
@@ -202,7 +210,7 @@ export default function Scope({
         feature_query: d.feature_query.trim() || baseTitle,
       });
       onIndexed?.();
-      setImportNotice(`Indexed "${baseTitle}" into Knowledge Base (${res.chunks_indexed} chunks) and enabled RAG.`);
+      setImportNotice(t("scopeGenerate.scope.indexed", { title: baseTitle, chunks: res.chunks_indexed }));
     } catch (err) {
       setImportError(errorMessage(err));
     } finally {
@@ -233,7 +241,7 @@ export default function Scope({
       ];
       await onPatch({ spec_notes: nextNotes });
       setImportWarnings(res.warnings);
-      setImportNotice(`Imported Jira story ${res.story_key}: ${res.story_title}.`);
+      setImportNotice(t("scopeGenerate.scope.importedJira", { key: res.story_key, title: res.story_title }));
     } catch (err) {
       setImportError(errorMessage(err));
     } finally {
@@ -252,6 +260,8 @@ export default function Scope({
     if (settingsPairing) change({ model_pairing: settingsPairing });
   };
 
+  const presetOptions = PRESET_OPTIONS.map(([v, l]) => [v, v === "custom" ? t("scopeGenerate.preset.custom") : l] as const);
+
   const generate = async () => {
     if (await flush()) onGenerate();
   };
@@ -262,9 +272,9 @@ export default function Scope({
 
   return (
     <PageFrame
-      label="Step 1 of 5"
+      label={t("common.stepOf", { n: 1 })}
       title="Scope"
-      lede="What are we testing, and against which requirements?"
+      lede={t("scopeGenerate.scope.lede")}
       error={error || importError}
       onDismissError={() => {
         onDismissError();
@@ -274,12 +284,12 @@ export default function Scope({
         <>
           <BarNote>
             {save === "saving" ? (
-              "Saving…"
+              t("common.saving")
             ) : save === "error" ? (
-              "Not saved. Check the message above."
+              t("scopeGenerate.scope.notSaved")
             ) : (
               <span className="inline-flex items-center gap-1.5">
-                <Icon name="clock" /> About 1–3 min · roughly 6–12 model calls
+                <Icon name="clock" /> {t("scopeGenerate.scope.estimate")}
               </span>
             )}
           </BarNote>
@@ -290,10 +300,10 @@ export default function Scope({
             onClick={() => void openImport()}
           >
             <Icon name="upload" size={14} />
-            Import test cases
+            {t("scopeGenerate.scope.importCases")}
           </button>
           <button type="button" className="primary" disabled={locked || importBusy !== null} onClick={() => void generate()}>
-            {hasCases ? "Generate again" : "Generate test cases"}
+            {hasCases ? t("scopeGenerate.scope.generateAgain") : t("scopeGenerate.scope.generateCases")}
           </button>
         </>
       }
@@ -302,30 +312,32 @@ export default function Scope({
         <div className="banner warn" role="status">
           <Icon name="warn" />
           <span>
-            <b>Scope changed.</b> The {run.test_cases.length} existing test cases{run.executions.length ? " and their results" : ""} are now out of date.
-            Generating again replaces them.
+            {tr(run.executions.length ? "scopeGenerate.scope.changedBodyResults" : "scopeGenerate.scope.changedBody", {
+              title: <b>{t("scopeGenerate.scope.changedTitle")}</b>,
+              count: run.test_cases.length,
+            })}
           </span>
         </div>
       )}
       <fieldset disabled={locked} className="contents">
-        <h2 className="h2 mt-0">Target</h2>
+        <h2 className="h2 mt-0">{t("scopeGenerate.target")}</h2>
         <div className="rows">
           <div className="row">
             <div>
               <label className="t" htmlFor="sc-title">
-                Name
+                {t("scopeGenerate.name")}
               </label>
             </div>
             <input id="sc-title" className="field sm:w-80" value={d.title} maxLength={200} onChange={(e) => change({ title: e.target.value })} />
           </div>
           <div className="row">
             <div>
-              <span className="t">Site</span>
-              <span className="d">{PRESETS[d.preset].hint}</span>
+              <span className="t">{t("scopeGenerate.scope.site")}</span>
+              <span className="d">{t(PRESETS[d.preset].hintKey)}</span>
             </div>
             <Segmented
-              label="Site"
-              options={PRESET_OPTIONS}
+              label={t("scopeGenerate.scope.site")}
+              options={presetOptions}
               value={d.preset}
               onChange={(v) => {
                 const nextMeta = PRESETS[v];
@@ -351,9 +363,9 @@ export default function Scope({
               <div className="row">
                 <div>
                   <label className="t" htmlFor="sc-url">
-                    Target URL
+                    {t("scopeGenerate.targetUrl")}
                   </label>
-                  <span className="d">The start page for every test.</span>
+                  <span className="d">{t("scopeGenerate.scope.urlHint")}</span>
                 </div>
                 <input
                   id="sc-url"
@@ -367,9 +379,9 @@ export default function Scope({
               <div className="row">
                 <div>
                   <label className="t" htmlFor="sc-hosts">
-                    Extra allowed hosts
+                    {t("scopeGenerate.scope.hosts")}
                   </label>
-                  <span className="d">Comma-separated, e.g. a login provider or CDN. Everything else is blocked.</span>
+                  <span className="d">{t("scopeGenerate.scope.hostsHint")}</span>
                 </div>
                 <input
                   id="sc-hosts"
@@ -384,9 +396,9 @@ export default function Scope({
           <div className="row">
             <div>
               <label className="t" htmlFor="sc-persona">
-                Persona
+                {t("scopeGenerate.scope.persona")}
               </label>
-              <span className="d">Default user the writers assume.</span>
+              <span className="d">{t("scopeGenerate.scope.personaHint")}</span>
             </div>
             {PRESETS[d.preset].personas.length > 1 ? (
               <select id="sc-persona" className="pick" value={d.persona} onChange={(e) => change({ persona: e.target.value })}>
@@ -401,12 +413,10 @@ export default function Scope({
           </div>
         </div>
 
-        <div className="import-callout" role="region" aria-label="Import existing test cases">
+        <div className="import-callout" role="region" aria-label={t("scopeGenerate.scope.importExisting")}>
           <div className="min-w-0 flex-1">
-            <span className="t">Import existing test cases</span>
-            <span className="d">
-              Skip AI generation and load test scripts from Excel (.xlsx), CSV, or Google Drive.
-            </span>
+            <span className="t">{t("scopeGenerate.scope.importExisting")}</span>
+            <span className="d">{t("scopeGenerate.scope.importExistingHint")}</span>
           </div>
           <button
             type="button"
@@ -415,20 +425,20 @@ export default function Scope({
             onClick={() => void openImport()}
           >
             <Icon name="sheet" size={14} />
-            Import Excel / Drive
+            {t("scopeGenerate.scope.importExcel")}
           </button>
         </div>
 
         <div className="flex flex-wrap items-end justify-between gap-2">
           <h2 className="h2">
-            <label htmlFor="sc-spec">Requirements</label>
+            <label htmlFor="sc-spec">{t("scopeGenerate.scope.requirements")}</label>
           </h2>
           <div className="mb-1.5 flex flex-wrap items-center gap-2">
             <input
               ref={fileInputRef}
               type="file"
               className="sr"
-              aria-label="Import PRD (.pdf / .md)"
+              aria-label={t("scopeGenerate.scope.importPrd")}
               accept=".pdf,.md,.markdown,.txt,application/pdf,text/markdown,text/plain"
               onChange={(e) => void handlePrdFile(e)}
             />
@@ -439,17 +449,17 @@ export default function Scope({
               onClick={() => fileInputRef.current?.click()}
             >
               <Icon name="upload" size={14} />
-              {importBusy === "prd" ? "Importing PRD…" : "Import PRD (.pdf / .md)"}
+              {importBusy === "prd" ? t("scopeGenerate.scope.importingPrd") : t("scopeGenerate.scope.importPrd")}
             </button>
             {!d.pasted_spec.trim() && (
               <button type="button" className="ghost sm" onClick={() => change({ pasted_spec: PRESETS[d.preset].sampleSpec })}>
-                Insert sample spec
+                {t("scopeGenerate.scope.insertSample")}
               </button>
             )}
           </div>
         </div>
         <p className="hint" id="sc-spec-hint">
-          Paste Markdown, import a PRD, or pull from Jira. Headings with an ID like <code>REQ-LOGIN-01</code> or <code>PROJ-123</code> become traceable requirements.
+          {tr("scopeGenerate.scope.specHint", { a: <code>REQ-LOGIN-01</code>, b: <code>PROJ-123</code> })}
         </p>
 
         {importNotice && (
@@ -474,14 +484,14 @@ export default function Scope({
           <div className="banner info" role="status">
             <Icon name="sparkle" />
             <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
-              <span>This PRD is over 20,000 characters. Index it into the Knowledge Base so the swarm retrieves relevant sections accurately.</span>
+              <span>{t("scopeGenerate.scope.largePrd")}</span>
               <button
                 type="button"
                 className="ghost sm"
                 disabled={locked || importBusy !== null}
                 onClick={() => void handleIndexLargePrd()}
               >
-                {importBusy === "index" ? "Indexing…" : "Index into Knowledge Base & enable RAG"}
+                {importBusy === "index" ? t("scopeGenerate.scope.indexing") : t("scopeGenerate.scope.indexAction")}
               </button>
             </div>
           </div>
@@ -492,15 +502,15 @@ export default function Scope({
             <div className="row">
               <div>
                 <label className="t" htmlFor="sc-jira">
-                  Import from Jira
+                  {t("scopeGenerate.scope.jira")}
                 </label>
-                <span className="d">Fetch issue summary and description into the spec below.</span>
+                <span className="d">{t("scopeGenerate.scope.jiraHint")}</span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   id="sc-jira"
                   className="field sm:w-64"
-                  placeholder="PROJ-123 or browse URL"
+                  placeholder={t("scopeGenerate.scope.jiraPlaceholder")}
                   value={jiraKey}
                   onChange={(e) => setJiraKey(e.target.value)}
                   onKeyDown={(e) => {
@@ -516,7 +526,7 @@ export default function Scope({
                   disabled={locked || importBusy !== null || !jiraKey.trim()}
                   onClick={() => void handleJiraImport()}
                 >
-                  {importBusy === "jira" ? "Fetching…" : "Import"}
+                  {importBusy === "jira" ? t("scopeGenerate.scope.fetching") : t("common.import")}
                 </button>
               </div>
             </div>
@@ -527,7 +537,7 @@ export default function Scope({
                 id="sc-spec"
                 className="field"
                 aria-describedby="sc-spec-hint sc-reqs"
-                placeholder={"# REQ-001 Feature title\nDescribe the expected behaviour…"}
+                placeholder={t("scopeGenerate.scope.specPlaceholder")}
                 value={d.pasted_spec}
                 onChange={(e) => change({ pasted_spec: e.target.value })}
               />
@@ -537,33 +547,34 @@ export default function Scope({
                     <span className="self-center text-ok">
                       <Icon name="check" />
                     </span>
-                    {reqs.length} requirement{reqs.length > 1 ? "s" : ""} detected: <span className="mono text-ink">{reqs.join(", ")}</span>
+                    {t(plural(locale, reqs.length, "scopeGenerate.scope.reqsOne", "scopeGenerate.scope.reqsMany"), { n: reqs.length })}{" "}
+                    <span className="mono text-ink">{reqs.join(", ")}</span>
                   </>
                 ) : (
-                  <>No requirements yet. Without any, the swarm plans a generic smoke test of the target.</>
+                  <>{t("scopeGenerate.scope.noReqs")}</>
                 )}
               </p>
             </div>
           </div>
           <div className="row">
             <div>
-              <span className="t">Also search the knowledge base</span>
-              <span className="d">Adds matching chunks from indexed specs (Settings → Knowledge base).</span>
+              <span className="t">{t("scopeGenerate.scope.rag")}</span>
+              <span className="d">{t("scopeGenerate.scope.ragHint")}</span>
             </div>
-            <Switch label="Also search the knowledge base" checked={d.use_rag} onChange={(v) => change({ use_rag: v })} disabled={locked} />
+            <Switch label={t("scopeGenerate.scope.rag")} checked={d.use_rag} onChange={(v) => change({ use_rag: v })} disabled={locked} />
           </div>
           {d.use_rag && (
             <div className="row">
               <div>
                 <label className="t" htmlFor="sc-fq">
-                  Feature query
+                  {t("scopeGenerate.scope.featureQuery")}
                 </label>
-                <span className="d">What to search for.</span>
+                <span className="d">{t("scopeGenerate.scope.featureQueryHint")}</span>
               </div>
               <input
                 id="sc-fq"
                 className="field sm:w-80"
-                placeholder="e.g. checkout form validation"
+                placeholder={t("scopeGenerate.scope.featureQueryPlaceholder")}
                 value={d.feature_query}
                 onChange={(e) => change({ feature_query: e.target.value })}
               />
@@ -571,32 +582,34 @@ export default function Scope({
           )}
         </div>
 
-        <h2 className="h2">Models</h2>
+        <h2 className="h2">{t("scopeGenerate.scope.models")}</h2>
         {settingsPairing && !locked && (
           <div className="flex flex-wrap items-center justify-between gap-2 py-2">
-            <span className="hint">This run&apos;s models differ from your Settings defaults.</span>
+            <span className="hint">{t("scopeGenerate.scope.modelsDiffer")}</span>
             <button type="button" className="ghost sm" onClick={applySettingsPairing}>
-              Use Settings defaults
+              {t("scopeGenerate.scope.useDefaults")}
             </button>
           </div>
         )}
         <details>
           <summary className="flex min-h-9 cursor-pointer items-center font-medium text-acc">
-            {catalog?.providers.find((p) => p.id === d.model_pairing.provider)?.label ?? d.model_pairing.provider}: change models for this run
+            {t("scopeGenerate.scope.changeModels", {
+              provider: catalog?.providers.find((p) => p.id === d.model_pairing.provider)?.label ?? d.model_pairing.provider,
+            })}
           </summary>
           {catalog ? (
             <ModelPairingPicker catalog={catalog} value={d.model_pairing} onChange={(p) => change({ model_pairing: p })} disabled={locked} />
           ) : (
-            <p className="hint">Loading providers…</p>
+            <p className="hint">{t("scopeGenerate.scope.loadingProviders")}</p>
           )}
         </details>
 
-        <h2 className="h2">Run</h2>
+        <h2 className="h2">{t("scopeGenerate.scope.run")}</h2>
         <div className="rows">
           <div className="row">
             <div>
-              <span className="t">Delete this run</span>
-              <span className="d">Removes its test cases, results and screenshots.</span>
+              <span className="t">{t("scopeGenerate.scope.deleteTitle")}</span>
+              <span className="d">{t("scopeGenerate.scope.deleteHint")}</span>
             </div>
             <button
               type="button"
@@ -606,7 +619,7 @@ export default function Scope({
                 onDelete();
               }}
             >
-              <Icon name="trash" /> Delete run
+              <Icon name="trash" /> {t("scopeGenerate.scope.deleteRun")}
             </button>
           </div>
         </div>

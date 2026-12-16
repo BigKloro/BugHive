@@ -1,6 +1,6 @@
 # BugHive — Bahasa Indonesia Language Switcher Plan (`EN / ID`)
 
-> **Status:** `IN PROGRESS` (Milestone 1 shipped)
+> **Status:** `IN PROGRESS` (Milestones 1–2 shipped)
 
 ## Goal Description
 
@@ -160,7 +160,9 @@ Each domain file exports `en` (with `as const`) and `id: Record<keyof typeof en,
 
 ---
 
-### Milestone 2 — Workflow Steps 1–3 & Import Modal (`PLANNED`)
+### Milestone 2 — Workflow Steps 1–3 & Import Modal (`COMPLETED`)
+
+> **Shipped:** dictionaries `scopeGenerate.ts`, `review.ts`, `importModal.ts`; presets carry a `hintKey` (spec/title/url/personas unchanged). Data saved to the backend (default titles like "New test case", "(copy)", "Imported PRD") stays English. `npm run i18n:check` audits every dictionary (non-empty, same `{placeholders}`, no "(s)" in Indonesian). Verified: tsc, lint, build, `i18n:check` clean; headless Playwright en/id × light/dark × 390/1440/1920 on steps 1–3 and the Import modal, 0 console errors, no horizontal overflow.
 
 #### [MODIFY] [presets.ts](file:///d:/PROJECTS/BugHive/frontend/lib/presets.ts)
 - Add `hintKey` (or localized hint helper) so preset descriptions translate in `NewRun.tsx` and `Scope.tsx` while `sampleSpec`, `defaultTitle`, `url`, and `personas` remain unchanged.

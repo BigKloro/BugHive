@@ -14,30 +14,31 @@ import type {
 } from "@/types/api";
 import { api, downloadBlob } from "@/lib/api";
 import { errorMessage, Icon, Pill, Segmented, SeverityBadge, Switch } from "@/components/ui";
+import { plural, useI18n, type MessageKey } from "@/lib/i18n";
 
-const MAPPING_FIELDS: ReadonlyArray<readonly [ImportField, string]> = [
-  ["title", "Title *"],
-  ["navigation_goal", "Goal / Steps *"],
-  ["expected_observable_assertion", "Expected result *"],
-  ["preconditions", "Preconditions"],
-  ["test_id", "Test ID"],
-  ["severity", "Severity"],
-  ["dimension", "Dimension / Type"],
-  ["persona", "Persona"],
-  ["source_req_ids", "Requirement IDs"],
-  ["status", "Status / Approve"],
-  ["review_note", "Notes"],
-  ["execution_mode", "Execution mode"],
-  ["db_query", "DB Query (SQL)"],
-  ["db_expected", "DB Expected"],
-  ["api_check", "API Check"],
-  ["api_request", "API Request (JSON)"],
+// Field ids are what the backend expects; only the display label is translated.
+const MAPPING_FIELDS: ReadonlyArray<readonly [ImportField, MessageKey]> = [
+  ["title", "importModal.field.title"],
+  ["navigation_goal", "importModal.field.goal"],
+  ["expected_observable_assertion", "importModal.field.expected"],
+  ["preconditions", "importModal.field.preconditions"],
+  ["test_id", "importModal.field.testId"],
+  ["severity", "importModal.field.severity"],
+  ["dimension", "importModal.field.dimension"],
+  ["persona", "importModal.field.persona"],
+  ["source_req_ids", "importModal.field.reqIds"],
+  ["status", "importModal.field.status"],
+  ["review_note", "importModal.field.notes"],
+  ["execution_mode", "importModal.field.executionMode"],
+  ["db_query", "importModal.field.dbQuery"],
+  ["db_expected", "importModal.field.dbExpected"],
+  ["api_check", "importModal.field.apiCheck"],
+  ["api_request", "importModal.field.apiRequest"],
 ];
 
-const AUTH_MODE_LABEL: Record<"oauth" | "service_account" | "public_link", string> = {
-  oauth: "OAuth",
-  service_account: "Service account",
-  public_link: "Public link",
+const AUTH_MODE_LABEL: Record<"service_account" | "public_link", MessageKey> = {
+  service_account: "importModal.auth.serviceAccount",
+  public_link: "importModal.auth.publicLink",
 };
 
 function driveFileBadge(file: DriveFileItem): string {
@@ -48,11 +49,11 @@ function driveFileBadge(file: DriveFileItem): string {
   return "Excel";
 }
 
-function formatDriveDate(iso: string): string {
+function formatDriveDate(iso: string, intlLocale: string): string {
   if (!iso) return "";
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return iso;
-  return new Date(ts).toLocaleDateString(undefined, {
+  return new Date(ts).toLocaleDateString(intlLocale, {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -84,6 +85,7 @@ interface Props {
 }
 
 export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, onClose, onCommitted }: Props) {
+  const { t, tr, locale, intlLocale } = useI18n();
   const [tab, setTab] = useState<"file" | "drive">("file");
   const [file, setFile] = useState<File | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -430,13 +432,13 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
           <div className="modal-head">
             <span id="import-tc-title" className="inline-flex items-center gap-2">
               <Icon name="sheet" />
-              Import test cases
+              {t("importModal.title")}
             </span>
             <button
               ref={closeBtnRef}
               type="button"
               className="icon-btn"
-              aria-label="Close import dialog"
+              aria-label={t("importModal.closeDialog")}
               disabled={committing !== null}
               onClick={onClose}
             >
@@ -449,7 +451,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
               <div className="banner bad m-0" role="alert">
                 <Icon name="stop" />
                 <span className="flex-1 whitespace-pre-wrap">{error}</span>
-                <button type="button" className="icon-btn" aria-label="Dismiss error" onClick={() => setError(null)}>
+                <button type="button" className="icon-btn" aria-label={t("common.dismissError")} onClick={() => setError(null)}>
                   <Icon name="x" />
                 </button>
               </div>
@@ -459,7 +461,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <Segmented
-                    label="Import source"
+                    label={t("importModal.source")}
                     options={[
                       ["file", "Excel / CSV"],
                       ["drive", "Google Drive"],
@@ -470,7 +472,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                   />
                   {loadingPreview && (
                     <span className="inline-flex items-center gap-1.5 text-[13px] text-mute" role="status">
-                      <Icon name="spin" size={14} /> Parsing spreadsheet…
+                      <Icon name="spin" size={14} /> {t("importModal.parsing")}
                     </span>
                   )}
                 </div>
@@ -481,7 +483,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                       ref={fileInputRef}
                       type="file"
                       className="sr"
-                      aria-label="Upload spreadsheet (.xlsx, .xlsm, .csv)"
+                      aria-label={t("importModal.uploadLabel")}
                       accept=".xlsx,.xlsm,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12,text/csv"
                       disabled={loadingPreview}
                       onChange={handleFileChange}
@@ -505,10 +507,10 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                     >
                       <Icon name={loadingPreview ? "spin" : "upload"} size={22} />
                       <div className="font-medium text-ink">
-                        {loadingPreview ? "Parsing spreadsheet…" : "Drop an Excel (.xlsx, .xlsm) or CSV file here"}
+                        {loadingPreview ? t("importModal.parsing") : t("importModal.dropHere")}
                       </div>
                       <p className="m-0 max-w-md text-[13px] text-mute">
-                        Supports BugHive exports, custom QA test sheets, and English or Indonesian headers (up to 15 MB).
+                        {t("importModal.dropHint")}
                       </p>
                       <button
                         type="button"
@@ -520,15 +522,15 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                         }}
                       >
                         <Icon name="upload" size={14} />
-                        Choose file
+                        {t("importModal.chooseFile")}
                       </button>
                     </div>
 
                     <div className="import-source-bar">
                       <div className="min-w-0">
-                        <div className="text-[13.5px] font-medium text-ink">Need a template?</div>
+                        <div className="text-[13.5px] font-medium text-ink">{t("importModal.needTemplate")}</div>
                         <div className="text-[13px] text-mute">
-                          Download a sample Excel workbook with BugHive-ready columns and examples.
+                          {t("importModal.templateHint")}
                         </div>
                       </div>
                       <button
@@ -538,7 +540,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                         onClick={() => void handleDownloadTemplate()}
                       >
                         <Icon name={downloadingTemplate ? "spin" : "download"} size={14} />
-                        {downloadingTemplate ? "Downloading…" : "Download sample template (.xlsx)"}
+                        {downloadingTemplate ? t("importModal.downloading") : t("importModal.downloadTemplate")}
                       </button>
                     </div>
                   </>
@@ -546,13 +548,13 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                   <>
                     <form className="grid gap-2" onSubmit={handleDriveSubmit}>
                       <label className="text-[13.5px] font-medium text-ink" htmlFor="imp-drive-url">
-                        Google Sheets or Drive URL / File ID
+                        {t("importModal.driveUrlLabel")}
                       </label>
                       <div className="flex flex-wrap items-center gap-2">
                         <input
                           id="imp-drive-url"
                           className="field min-w-48 flex-1"
-                          placeholder="https://docs.google.com/spreadsheets/d/... or Drive file ID"
+                          placeholder={t("importModal.driveUrlPlaceholder")}
                           disabled={loadingPreview}
                           value={driveInput}
                           onChange={(e) => setDriveInput(e.target.value)}
@@ -563,24 +565,24 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                           disabled={loadingPreview || !driveInput.trim()}
                         >
                           <Icon name={loadingPreview ? "spin" : "sheet"} size={15} />
-                          {loadingPreview ? "Fetching…" : "Fetch & Preview"}
+                          {loadingPreview ? t("importModal.fetching") : t("importModal.fetchPreview")}
                         </button>
                       </div>
                       <p className="hint m-0">
-                        Public Google Sheets and Drive links (&ldquo;Anyone with the link&rdquo;) work immediately without signing in.
+                        {t("importModal.publicLinksHint")}
                       </p>
                     </form>
 
                     {canBrowseDrive ? (
                       <div className="grid gap-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-[13.5px] font-medium text-ink">Your Google Drive files</span>
+                          <span className="text-[13.5px] font-medium text-ink">{t("importModal.yourDriveFiles")}</span>
                           <form className="flex flex-wrap items-center gap-1.5" onSubmit={handleDriveSearch}>
                             <input
                               type="search"
                               className="search-field"
-                              aria-label="Search Google Drive spreadsheets"
-                              placeholder="Filter by file name…"
+                              aria-label={t("importModal.searchDrive")}
+                              placeholder={t("importModal.filterPlaceholder")}
                               disabled={driveLoading || loadingPreview}
                               value={driveQuery}
                               onChange={(e) => setDriveQuery(e.target.value)}
@@ -590,7 +592,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                               className="ghost sm"
                               disabled={driveLoading || loadingPreview}
                             >
-                              {driveLoading ? "Searching…" : "Search"}
+                              {driveLoading ? t("common.searching") : t("common.search")}
                             </button>
                           </form>
                         </div>
@@ -604,12 +606,12 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
 
                         {driveLoading && driveFiles === null ? (
                           <p className="hint inline-flex items-center gap-1.5">
-                            <Icon name="spin" size={14} /> Loading Google Drive files…
+                            <Icon name="spin" size={14} /> {t("importModal.loadingDrive")}
                           </p>
                         ) : driveFiles && driveFiles.length === 0 ? (
-                          <div className="empty py-4">No spreadsheets found in Google Drive matching your filter.</div>
+                          <div className="empty py-4">{t("importModal.noDriveFiles")}</div>
                         ) : driveFiles ? (
-                          <ul className="drive-list m-0 list-none p-0" aria-label="Google Drive spreadsheets">
+                          <ul className="drive-list m-0 list-none p-0" aria-label={t("importModal.driveList")}>
                             {driveFiles.map((df) => (
                               <li key={df.id} className="drive-li">
                                 <button
@@ -625,7 +627,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                                     <div className="truncate font-medium text-ink">{df.name}</div>
                                     {df.modified_time && (
                                       <div className="text-[12.5px] text-mute">
-                                        Modified {formatDriveDate(df.modified_time)}
+                                        {t("importModal.modified", { date: formatDriveDate(df.modified_time, intlLocale) })}
                                       </div>
                                     )}
                                   </div>
@@ -640,22 +642,26 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                       <div className="banner info m-0" role="status">
                         <Icon name="warn" />
                         <span>
-                          Public links work now. To browse and import private Google Drive files, reconnect Google Drive in{" "}
-                          <a href="#/settings" className="font-medium text-acc underline" onClick={onClose}>
-                            Settings
-                          </a>{" "}
-                          to grant read-only Drive access.
+                          {tr("importModal.reconnectBanner", {
+                            settings: (
+                              <a href="#/settings" className="font-medium text-acc underline" onClick={onClose}>
+                                {t("importModal.settings")}
+                              </a>
+                            ),
+                          })}
                         </span>
                       </div>
                     ) : (
                       <div className="banner info m-0" role="status">
                         <Icon name="sheet" />
                         <span>
-                          Public Google Sheets/Drive links work immediately. Connect Google Drive in{" "}
-                          <a href="#/settings" className="font-medium text-acc underline" onClick={onClose}>
-                            Settings
-                          </a>{" "}
-                          to browse and import private spreadsheets.
+                          {tr("importModal.connectBanner", {
+                            settings: (
+                              <a href="#/settings" className="font-medium text-acc underline" onClick={onClose}>
+                                {t("importModal.settings")}
+                              </a>
+                            ),
+                          })}
                         </span>
                       </div>
                     )}
@@ -669,8 +675,12 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                     <Icon name="sheet" />
                     <span className="truncate font-medium text-ink">{preview.source_name}</span>
                     {preview.selected_sheet && <span className="tag">{preview.selected_sheet}</span>}
-                    {preview.auth_mode && <Pill tone="acc">{AUTH_MODE_LABEL[preview.auth_mode]}</Pill>}
-                    <span className="text-[12.5px] text-mute">Header row {preview.header_row}</span>
+                    {preview.auth_mode && (
+                      <Pill tone="acc">
+                        {preview.auth_mode === "oauth" ? "OAuth" : t(AUTH_MODE_LABEL[preview.auth_mode])}
+                      </Pill>
+                    )}
+                    <span className="text-[12.5px] text-mute">{t("importModal.headerRow", { n: preview.header_row })}</span>
                   </div>
                   <button
                     type="button"
@@ -681,7 +691,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                       setError(null);
                     }}
                   >
-                    Change source
+                    {t("importModal.changeSource")}
                   </button>
                 </div>
 
@@ -698,24 +708,28 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
 
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[13.5px] font-medium text-ink" aria-live="polite">
-                    {selectedCount} of {preview.stats.valid_count} valid selected
+                    {t("importModal.selectedOfValid", { selected: selectedCount, valid: preview.stats.valid_count })}
                   </span>
                   {preview.stats.invalid_count > 0 && (
                     <Pill tone="warn" icon="warn">
-                      {preview.stats.invalid_count} invalid
+                      {t("importModal.invalid", { n: preview.stats.invalid_count })}
                     </Pill>
                   )}
                   {preview.requirements.length > 0 && (
-                    <Pill>{preview.requirements.length} req{preview.requirements.length === 1 ? "" : "s"}</Pill>
+                    <Pill>
+                      {t(plural(locale, preview.requirements.length, "importModal.reqOne", "importModal.reqMany"), {
+                        n: preview.requirements.length,
+                      })}
+                    </Pill>
                   )}
 
                   <div className="ml-auto flex flex-wrap items-center gap-2">
                     {preview.available_sheets.length > 1 && (
                       <label className="inline-flex items-center gap-1.5 text-[13px] text-mute">
-                        Sheet
+                        {t("importModal.sheet")}
                         <select
                           className="pick"
-                          aria-label="Worksheet"
+                          aria-label={t("importModal.worksheet")}
                           disabled={loadingPreview || committing !== null}
                           value={preview.selected_sheet}
                           onChange={(e) => handleSheetChange(e.target.value)}
@@ -735,7 +749,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                       disabled={validIndices.length === 0 || allValidSelected || loadingPreview || committing !== null}
                       onClick={selectAllValid}
                     >
-                      Select all valid
+                      {t("importModal.selectAllValid")}
                     </button>
                     <button
                       type="button"
@@ -743,19 +757,19 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                       disabled={selectedCount === 0 || loadingPreview || committing !== null}
                       onClick={clearSelection}
                     >
-                      Clear all
+                      {t("common.clearAll")}
                     </button>
                   </div>
                 </div>
 
                 {existingCount > 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-bg px-3 py-2">
-                    <span className="text-[13px] text-mute">Import mode</span>
+                    <span className="text-[13px] text-mute">{t("importModal.importMode")}</span>
                     <Segmented
-                      label="Import mode"
+                      label={t("importModal.importMode")}
                       options={[
-                        ["replace", `Replace existing (${existingCount})`],
-                        ["append", "Append to existing"],
+                        ["replace", t("importModal.replaceExisting", { n: existingCount })],
+                        ["append", t("importModal.appendExisting")],
                       ] as const}
                       value={effectiveMode}
                       onChange={setMode}
@@ -766,9 +780,9 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
 
                 <details className="import-box">
                   <summary>
-                    <span>Column mapping</span>
+                    <span>{t("importModal.columnMapping")}</span>
                     <span className="text-[12.5px] font-normal text-mute">
-                      {mappedCount} of {MAPPING_FIELDS.length} fields mapped · click to adjust
+                      {t("importModal.mappedSummary", { mapped: mappedCount, total: MAPPING_FIELDS.length })}
                     </span>
                   </summary>
                   <div className="import-map-grid">
@@ -780,7 +794,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                           : preview.detected_headers;
                       return (
                         <label key={field} className="grid gap-1 text-[12.5px] text-mute">
-                          <span>{label}</span>
+                          <span>{t(label)}</span>
                           <select
                             className="field min-h-9 py-1 text-[13px]"
                             disabled={loadingPreview || committing !== null}
@@ -792,7 +806,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                               }))
                             }
                           >
-                            <option value="">— Not mapped —</option>
+                            <option value="">{t("importModal.notMapped")}</option>
                             {options.map((h) => (
                               <option key={h} value={h}>
                                 {h}
@@ -810,7 +824,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                       disabled={loadingPreview || committing !== null}
                       onClick={() => handleApplyMapping(false)}
                     >
-                      {loadingPreview ? "Applying…" : "Apply mapping"}
+                      {loadingPreview ? t("importModal.applying") : t("importModal.applyMapping")}
                     </button>
                     <button
                       type="button"
@@ -818,7 +832,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                       disabled={loadingPreview || committing !== null}
                       onClick={() => handleApplyMapping(true)}
                     >
-                      Auto-detect
+                      {t("importModal.autoDetect")}
                     </button>
                   </div>
                 </details>
@@ -833,11 +847,14 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                         onChange={(e) => toggleUncheckPassed(e.target.checked)}
                       />
                       <span>
-                        Uncheck test cases already marked <b>Passed</b> in spreadsheet ({passedIndices.length})
+                        {tr("importModal.uncheckPassed", {
+                          passed: <b>{t("importModal.passed")}</b>,
+                          n: passedIndices.length,
+                        })}
                       </span>
                     </label>
                     <span className="text-[12.5px] text-mute">
-                      Sign-Off verdicts always use real BugHive executions.
+                      {t("importModal.signoffNote")}
                     </span>
                   </div>
                 )}
@@ -845,7 +862,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                 <div className="import-table-wrap relative overflow-x-auto">
                   {preview.test_cases.length === 0 ? (
                     <div className="empty border-0 px-3 py-6">
-                      No test cases were found in this sheet. Try switching sheets or adjusting the column mapping above.
+                      {t("importModal.noTestCases")}
                     </div>
                   ) : (
                     <table className="import-tbl">
@@ -854,7 +871,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                           <th className="w-9">
                             <input
                               type="checkbox"
-                              aria-label="Select all valid test cases"
+                              aria-label={t("importModal.selectAllAria")}
                               checked={allValidSelected}
                               disabled={validIndices.length === 0 || committing !== null}
                               ref={(el) => {
@@ -863,12 +880,12 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                               onChange={(e) => (e.target.checked ? selectAllValid() : clearSelection())}
                             />
                           </th>
-                          <th>TC ID</th>
-                          <th>Title</th>
-                          <th>Goal / Steps</th>
-                          <th>Expected Result</th>
-                          <th>Severity</th>
-                          <th>Req IDs</th>
+                          <th>{t("importModal.col.tcId")}</th>
+                          <th>{t("importModal.col.title")}</th>
+                          <th>{t("importModal.col.goal")}</th>
+                          <th>{t("importModal.col.expected")}</th>
+                          <th>{t("importModal.col.severity")}</th>
+                          <th>{t("importModal.col.reqIds")}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -882,29 +899,29 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                               <td>
                                 <input
                                   type="checkbox"
-                                  aria-label={`Select ${tc.test_id || `row ${tc.row_number}`}`}
+                                  aria-label={t("importModal.selectRow", { id: tc.test_id || t("importModal.rowLower", { n: tc.row_number }) })}
                                   checked={checked}
                                   disabled={!tc.valid || committing !== null}
                                   onChange={() => toggleRow(idx)}
                                 />
                               </td>
-                              <td className="mono whitespace-nowrap">{tc.test_id || `Row ${tc.row_number}`}</td>
+                              <td className="mono whitespace-nowrap">{tc.test_id || t("importModal.row", { n: tc.row_number })}</td>
                               <td className="min-w-40">
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="font-medium text-ink">{tc.title || "(Untitled)"}</span>
+                                  <span className="font-medium text-ink">{tc.title || t("importModal.untitled")}</span>
                                   {tc.category && <span className="tag">{tc.category}</span>}
                                   {tc.imported_status && (
-                                    <span className="tag">Sheet: {tc.imported_status}</span>
+                                    <span className="tag">{t("importModal.sheetStatus", { status: tc.imported_status })}</span>
                                   )}
                                   {(tcMode === "db_only" || tcMode === "ui_db") && (
                                     <Pill tone="acc">
-                                      {tcMode === "db_only" ? "DB Only" : "UI + DB"}
+                                      {tcMode === "db_only" ? t("importModal.dbOnly") : t("importModal.uiDb")}
                                       {dbCount > 0 ? ` · ${dbCount}` : ""}
                                     </Pill>
                                   )}
                                   {apiCount > 0 && (
                                     <Pill tone="acc">
-                                      {tcMode === "api_only" ? "API Only" : "API"} · {apiCount}
+                                      {tcMode === "api_only" ? t("importModal.apiOnly") : "API"} · {apiCount}
                                     </Pill>
                                   )}
                                 </div>
@@ -919,14 +936,18 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                                 )}
                                 {tc.valid && !tc.approved && (
                                   <div className="mt-1">
-                                    <span className="tag">Skipped by status</span>
+                                    <span className="tag">{t("importModal.skippedByStatus")}</span>
                                   </div>
                                 )}
                               </td>
                               <td className="max-w-52">
                                 <div className="line-clamp-2 text-mute" title={tc.navigation_goal}>
                                   {tc.navigation_goal ||
-                                    (tcMode === "db_only" ? "DB checks only" : tcMode === "api_only" ? "API checks only" : "—")}
+                                    (tcMode === "db_only"
+                                      ? t("importModal.dbChecksOnly")
+                                      : tcMode === "api_only"
+                                        ? t("importModal.apiChecksOnly")
+                                        : "—")}
                                 </div>
                               </td>
                               <td className="max-w-52">
@@ -964,26 +985,36 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
 
                 <details className="import-box">
                   <summary>
-                    <span>Execution options (for Import &amp; Execute)</span>
+                    <span>{t("importModal.execOptions")}</span>
                     <span className="text-[12.5px] font-normal text-mute">
-                      ×{concurrency} runner{concurrency === "1" ? "" : "s"} · {headless ? "Headless" : "Visible browser"}
+                      {t(plural(locale, Number(concurrency), "importModal.runnerOne", "importModal.runnerMany"), {
+                        n: concurrency,
+                      })}{" "}
+                      · {headless ? t("importModal.headless") : t("importModal.visibleBrowser")}
                       {selectedNeedDb
-                        ? ` · DB: ${dbMode === "profile" && dbProfile ? dbProfile : dbDsn.trim() ? "Transient DSN" : "not set"}`
+                        ? ` · ${t("importModal.dbSummary", {
+                            target:
+                              dbMode === "profile" && dbProfile
+                                ? dbProfile
+                                : dbDsn.trim()
+                                  ? t("importModal.transientDsn")
+                                  : t("importModal.notSet"),
+                          })}`
                         : ""}
                     </span>
                   </summary>
                   <div className="rows mt-2">
                     <div className="row py-2.5">
                       <div>
-                        <span className="t text-[13.5px]">Parallel runners</span>
+                        <span className="t text-[13.5px]">{t("importModal.parallelRunners")}</span>
                         <span className="d text-[12.5px]">
                           {agy
-                            ? "Runs on agy use one runner at a time."
-                            : "More runners finish sooner and make more calls at once."}
+                            ? t("importModal.agyOneRunner")
+                            : t("importModal.moreRunners")}
                         </span>
                       </div>
                       <Segmented
-                        label="Parallel runners"
+                        label={t("importModal.parallelRunners")}
                         options={[
                           ["1", "×1"],
                           ["2", "×2"],
@@ -996,19 +1027,19 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                     </div>
                     <div className="row py-2.5">
                       <div>
-                        <span className="t text-[13.5px]">Headless</span>
-                        <span className="d text-[12.5px]">Hide the browser windows while tests run.</span>
+                        <span className="t text-[13.5px]">{t("importModal.headless")}</span>
+                        <span className="d text-[12.5px]">{t("importModal.headlessHint")}</span>
                       </div>
-                      <Switch label="Headless" checked={headless} onChange={setHeadless} disabled={committing !== null} />
+                      <Switch label={t("importModal.headless")} checked={headless} onChange={setHeadless} disabled={committing !== null} />
                     </div>
                     {run.preset === "custom" && (
                       <>
                         <div className="row py-2.5">
                           <div>
                             <label className="t text-[13.5px]" htmlFor="imp-exec-user">
-                              Test username
+                              {t("importModal.testUsername")}
                             </label>
-                            <span className="d text-[12.5px]">For sites that need a login. Optional.</span>
+                            <span className="d text-[12.5px]">{t("importModal.testUsernameHint")}</span>
                           </div>
                           <input
                             id="imp-exec-user"
@@ -1022,10 +1053,10 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                         <div className="row py-2.5">
                           <div>
                             <label className="t text-[13.5px]" htmlFor="imp-exec-pass">
-                              Test password
+                              {t("importModal.testPassword")}
                             </label>
                             <span className="d text-[12.5px]" id="imp-exec-pass-hint">
-                              Runtime only: shown as [REDACTED] to the model and never saved.
+                              {t("importModal.testPasswordHint")}
                             </span>
                           </div>
                           <input
@@ -1045,16 +1076,16 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                       <>
                         <div className="row py-2.5">
                           <div>
-                            <span className="t text-[13.5px]">Database target</span>
+                            <span className="t text-[13.5px]">{t("importModal.dbTarget")}</span>
                             <span className="d text-[12.5px]">
-                              Read-only database for imported DB verification checks.
+                              {t("importModal.dbTargetHint")}
                             </span>
                           </div>
                           <Segmented
-                            label="Import database target"
+                            label={t("importModal.dbTargetAria")}
                             options={[
-                              ["profile", "Configured profile"],
-                              ["dsn", "Transient DSN"],
+                              ["profile", t("importModal.configuredProfile")],
+                              ["dsn", t("importModal.transientDsn")],
                             ] as const}
                             value={dbMode}
                             onChange={setPickedDbMode}
@@ -1071,9 +1102,9 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                           <div className="row py-2.5">
                             <div>
                               <label className="t text-[13.5px]" htmlFor="imp-db-profile">
-                                Database profile
+                                {t("importModal.dbProfile")}
                               </label>
-                              <span className="d text-[12.5px]">Configured read-only target in backend .env.</span>
+                              <span className="d text-[12.5px]">{t("importModal.dbProfileHint")}</span>
                             </div>
                             <select
                               id="imp-db-profile"
@@ -1093,10 +1124,10 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                           <div className="row py-2.5">
                             <div>
                               <label className="t text-[13.5px]" htmlFor="imp-db-dsn">
-                                Read-only database DSN
+                                {t("importModal.dbDsn")}
                               </label>
                               <span className="d text-[12.5px]" id="imp-db-dsn-hint">
-                                Runtime only: read-only enforced, never saved or sent to the model.
+                                {t("importModal.dbDsnHint")}
                               </span>
                             </div>
                             <input
@@ -1105,7 +1136,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                               type="password"
                               autoComplete="new-password"
                               aria-describedby="imp-db-dsn-hint"
-                              placeholder="postgresql://, mysql://, mssql://readonly@host/db or sqlite:///app.db"
+                              placeholder={t("importModal.dsnPlaceholder")}
                               disabled={committing !== null}
                               value={dbDsn}
                               onChange={(e) => setDbDsn(e.target.value)}
@@ -1127,7 +1158,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
               disabled={committing !== null}
               onClick={onClose}
             >
-              Cancel
+              {t("common.cancel")}
             </button>
             {preview && (
               <>
@@ -1138,7 +1169,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                   onClick={() => void handleCommit("review")}
                 >
                   {committing === "review" && <Icon name="spin" size={14} />}
-                  {committing === "review" ? "Importing…" : `Import & Review (${selectedCount})`}
+                  {committing === "review" ? t("importModal.importing") : t("importModal.importReview", { n: selectedCount })}
                 </button>
                 <button
                   type="button"
@@ -1147,7 +1178,7 @@ export default function ImportTestCasesModal({ run, googleSheets, dbProfiles, on
                   onClick={() => void handleCommit("execute")}
                 >
                   <Icon name={committing === "execute" ? "spin" : "check"} size={15} />
-                  {committing === "execute" ? "Starting…" : `Import & Execute (${selectedCount})`}
+                  {committing === "execute" ? t("importModal.starting") : t("importModal.importExecute", { n: selectedCount })}
                 </button>
               </>
             )}

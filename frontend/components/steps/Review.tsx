@@ -18,42 +18,49 @@ import type {
 } from "@/types/api";
 import { useHistory } from "@/lib/useHistory";
 import { BarNote, Icon, PageFrame, Segmented, SeverityBadge } from "@/components/ui";
+import { plural, useI18n, type MessageKey, type Translate } from "@/lib/i18n";
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
-const EXEC_MODES: ReadonlyArray<readonly [ExecutionMode, string]> = [
-  ["ui", "UI only"],
-  ["ui_db", "UI + DB"],
-  ["db_only", "DB only"],
-  ["api_only", "API only"],
+const SEV_LABELS: Record<Severity, MessageKey> = {
+  critical: "common.sev.critical",
+  high: "common.sev.high",
+  medium: "common.sev.medium",
+  low: "common.sev.low",
+};
+const EXEC_MODES: ReadonlyArray<readonly [ExecutionMode, MessageKey]> = [
+  ["ui", "review.mode.ui"],
+  ["ui_db", "review.mode.uiDb"],
+  ["db_only", "review.mode.dbOnly"],
+  ["api_only", "review.mode.apiOnly"],
 ];
-const DB_ASSERTION_TYPES: ReadonlyArray<readonly [DbAssertionType, string]> = [
-  ["row_count", "Row count"],
-  ["field_equals", "Field equals"],
-  ["field_contains", "Field contains"],
-  ["not_null", "Not null"],
-  ["no_rows", "No rows"],
+const DB_ASSERTION_TYPES: ReadonlyArray<readonly [DbAssertionType, MessageKey]> = [
+  ["row_count", "review.db.type.rowCount"],
+  ["field_equals", "review.db.type.fieldEquals"],
+  ["field_contains", "review.db.type.fieldContains"],
+  ["not_null", "review.db.type.notNull"],
+  ["no_rows", "review.db.type.noRows"],
 ];
 const DB_OPERATORS: DbCompareOperator[] = [">=", "==", "<=", ">", "<", "!="];
 const API_METHODS: ApiMethodFilter[] = ["ANY", "GET", "POST", "PUT", "PATCH", "DELETE"];
-const API_OPERATORS: ReadonlyArray<readonly [ApiJsonOperator, string]> = [
-  ["equals", "Equals"],
-  ["contains", "Contains"],
-  ["exists", "Exists"],
-  ["not_exists", "Not exists"],
-  ["not_null", "Not null"],
+const API_OPERATORS: ReadonlyArray<readonly [ApiJsonOperator, MessageKey]> = [
+  ["equals", "review.api.op.equals"],
+  ["contains", "review.api.op.contains"],
+  ["exists", "review.api.op.exists"],
+  ["not_exists", "review.api.op.notExists"],
+  ["not_null", "review.api.op.notNull"],
 ];
-const NOTE_KINDS: ReadonlyArray<readonly [SpecNoteKind, string]> = [
-  ["assumption", "Assumption"],
-  ["ambiguity", "Ambiguity"],
-  ["correction", "Correction"],
-  ["source", "Source"],
+const NOTE_KINDS: ReadonlyArray<readonly [SpecNoteKind, MessageKey]> = [
+  ["assumption", "review.note.assumption"],
+  ["ambiguity", "review.note.ambiguity"],
+  ["correction", "review.note.correction"],
+  ["source", "review.note.source"],
 ];
-const DIM_LABELS: Record<string, string> = {
-  happy_path: "Happy path",
-  edge_boundary: "Edge / boundary",
-  negative_auth: "Negative / auth",
-  manual: "Manual",
-  imported: "Imported",
+const DIM_LABELS: Record<string, MessageKey> = {
+  happy_path: "review.dim.happyPath",
+  edge_boundary: "review.dim.edgeBoundary",
+  negative_auth: "review.dim.negativeAuth",
+  manual: "review.dim.manual",
+  imported: "review.dim.imported",
 };
 
 type Draft = TestCaseInput & { key: string };
@@ -149,41 +156,41 @@ function blankCase(key: string, reqId?: string): Draft {
   };
 }
 
-function problemOf(c: Draft): string | null {
+function problemOf(c: Draft, t: Translate): string | null {
   const mode: ExecutionMode = c.execution_mode ?? "ui";
-  if (!c.title.trim()) return "Title is required.";
+  if (!c.title.trim()) return t("review.err.title");
   if (mode !== "db_only") {
-    if (usesBrowser(mode) && c.navigation_goal.trim().length < 5) return "Goal needs at least 5 characters.";
+    if (usesBrowser(mode) && c.navigation_goal.trim().length < 5) return t("review.err.goal");
     if (usesBrowser(mode) && c.expected_observable_assertion.trim().length < 5)
-      return "Expected result needs at least 5 characters.";
+      return t("review.err.expected");
     const apiChecks = c.api_checks ?? [];
-    if (mode === "api_only" && apiChecks.length === 0) return "Add at least one API check.";
+    if (mode === "api_only" && apiChecks.length === 0) return t("review.err.apiNeedOne");
     for (let i = 0; i < apiChecks.length; i += 1) {
       const chk = apiChecks[i];
-      if (!chk.label.trim()) return `API check #${i + 1}: label is required.`;
-      if (!chk.path_pattern.trim()) return `API check #${i + 1}: path pattern is required.`;
+      if (!chk.label.trim()) return t("review.err.apiLabel", { n: i + 1 });
+      if (!chk.path_pattern.trim()) return t("review.err.apiPath", { n: i + 1 });
       if (mode === "api_only" && (chk.method === "ANY" || chk.path_pattern.includes("*")))
-        return `API check #${i + 1}: API-only needs a concrete method and path (no ANY or *).`;
-      if (mode === "api_only" && !parseBody(chk).ok) return `API check #${i + 1}: JSON body is not valid JSON.`;
+        return t("review.err.apiConcrete", { n: i + 1 });
+      if (mode === "api_only" && !parseBody(chk).ok) return t("review.err.apiBody", { n: i + 1 });
       if (chk.expected_status !== null && chk.expected_status !== undefined) {
         if (!Number.isInteger(chk.expected_status) || chk.expected_status < 100 || chk.expected_status > 599) {
-          return `API check #${i + 1}: expected status must be an integer between 100 and 599.`;
+          return t("review.err.apiStatus", { n: i + 1 });
         }
       }
       if ((chk.json_path ?? "").trim() && apiOpNeedsExpected(chk.operator) && !(chk.expected_value ?? "").trim()) {
-        return `API check #${i + 1}: expected value is required.`;
+        return t("review.err.apiExpected", { n: i + 1 });
       }
     }
   }
   if (usesDb(mode)) {
     const checks = c.db_checks ?? [];
-    if (checks.length === 0) return "Add at least one DB check.";
+    if (checks.length === 0) return t("review.err.dbNeedOne");
     for (let i = 0; i < checks.length; i += 1) {
       const chk = checks[i];
-      if (!chk.label.trim()) return `DB check #${i + 1}: label is required.`;
-      if (chk.query.trim().length < 6) return `DB check #${i + 1}: SQL query needs at least 6 characters.`;
+      if (!chk.label.trim()) return t("review.err.dbLabel", { n: i + 1 });
+      if (chk.query.trim().length < 6) return t("review.err.dbSql", { n: i + 1 });
       if (needsColumn(chk.assertion_type) && !(chk.column ?? "").trim()) {
-        return `DB check #${i + 1}: column is required.`;
+        return t("review.err.dbColumn", { n: i + 1 });
       }
     }
   }
@@ -278,6 +285,7 @@ export default function Review({
   onOpenImport,
   onContinue,
 }: Props) {
+  const { t, tr, locale } = useI18n();
   const history = useHistory<Draft[]>(() => testCases.map(toDraft));
   const drafts = history.value;
 
@@ -305,7 +313,7 @@ export default function Review({
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
     const current = latest.current;
-    if (current.some(problemOf)) {
+    if (current.some((c) => problemOf(c, t))) {
       setSave("invalid");
       return false;
     }
@@ -323,7 +331,7 @@ export default function Review({
       setSave("saved");
     }
     return true;
-  }, [history, onSave]);
+  }, [history, onSave, t]);
 
   const flushRef = useRef(flush);
   const flushNotes = useCallback(async () => {
@@ -487,7 +495,7 @@ export default function Review({
     if (open === key) setOpen(null);
     const next = drafts.filter((d) => d.key !== key);
     history.set(next);
-    setDeletedBanner(target.test_id ?? (target.title || "test case"));
+    setDeletedBanner(target.test_id ?? (target.title || t("review.deletedFallback")));
     scheduleSave(next);
   };
 
@@ -609,7 +617,7 @@ export default function Review({
   }, [drafts]);
 
   const approved = drafts.filter((d) => d.approved).length;
-  const invalid = drafts.find(problemOf);
+  const invalid = drafts.find((c) => problemOf(c, t));
 
   const continueNext = async () => {
     if (approved === 0) return;
@@ -625,27 +633,27 @@ export default function Review({
 
   return (
     <PageFrame
-      label="Step 3 of 5"
-      title="Review test cases"
-      lede="Tick the cases to run. Click a title to edit it. Changes save automatically."
+      label={t("common.stepOf", { n: 3 })}
+      title={t("review.title")}
+      lede={t("review.lede")}
       error={error}
       onDismissError={onDismissError}
       bar={
         <>
           <BarNote id="rev-note">
             {approved === 0 ? (
-              "Approve at least one case to continue."
+              t("review.approveOneToContinue")
             ) : save === "invalid" && invalid ? (
               <span className="text-warn">
-                {invalid.test_id ?? "New case"}: {problemOf(invalid)}
+                {invalid.test_id ?? t("review.newCase")}: {problemOf(invalid, t)}
               </span>
             ) : save === "saving" || save === "pending" ? (
-              "Saving…"
+              t("common.saving")
             ) : save === "error" ? (
-              "Not saved. Check the message above."
+              t("review.notSaved")
             ) : (
               <span className="saved">
-                <Icon name="check" /> All changes saved
+                <Icon name="check" /> {t("review.allSaved")}
               </span>
             )}
           </BarNote>
@@ -656,21 +664,21 @@ export default function Review({
             aria-describedby="rev-note"
             onClick={() => !locked && void continueNext()}
           >
-            Save {approved} approved case{approved === 1 ? "" : "s"} and continue
+            {t(plural(locale, approved, "review.saveContinueOne", "review.saveContinueMany"), { n: approved })}
           </button>
         </>
       }
     >
       <div className="toolbar">
         <span className="mr-auto font-medium" aria-live="polite">
-          {approved} of {drafts.length} approved
+          {t("review.approvedCount", { n: approved, total: drafts.length })}
         </span>
         <div className="flex items-center gap-0.5">
           <button
             type="button"
             className="icon-btn"
-            aria-label="Undo"
-            title="Undo (Ctrl+Z)"
+            aria-label={t("review.undo")}
+            title={t("review.undoTitle")}
             disabled={locked || !history.canUndo}
             onClick={handleUndo}
           >
@@ -679,8 +687,8 @@ export default function Review({
           <button
             type="button"
             className="icon-btn"
-            aria-label="Redo"
-            title="Redo (Ctrl+Shift+Z)"
+            aria-label={t("review.redo")}
+            title={t("review.redoTitle")}
             disabled={locked || !history.canRedo}
             onClick={handleRedo}
           >
@@ -695,7 +703,7 @@ export default function Review({
           onClick={() => void handleOpenImport()}
         >
           <Icon name="upload" size={14} />
-          Import
+          {t("common.import")}
         </button>
         <button
           type="button"
@@ -704,7 +712,7 @@ export default function Review({
           onClick={() => void onExportSheet("xlsx")}
         >
           <Icon name="sheet" size={14} />
-          {exportingFormat === "xlsx" ? "Exporting…" : "Export .xlsx"}
+          {exportingFormat === "xlsx" ? t("review.exporting") : t("review.exportXlsx")}
         </button>
         <button
           type="button"
@@ -713,17 +721,17 @@ export default function Review({
           onClick={() => void onExportSheet("csv")}
         >
           <Icon name="download" size={14} />
-          {exportingFormat === "csv" ? "Exporting…" : "Export .csv"}
+          {exportingFormat === "csv" ? t("review.exporting") : t("review.exportCsv")}
         </button>
         <span className="toolbar-sep" aria-hidden="true" />
         <button type="button" className="ghost sm" disabled={locked} onClick={() => commit(drafts.map((d) => ({ ...d, approved: true })))}>
-          Approve all
+          {t("review.approveAll")}
         </button>
         <button type="button" className="ghost sm" disabled={locked} onClick={() => commit(drafts.map((d) => ({ ...d, approved: false })))}>
-          Clear all
+          {t("common.clearAll")}
         </button>
         <button type="button" className="ghost sm" disabled={locked} onClick={() => add()}>
-          <Icon name="plus" size={14} /> Add case
+          <Icon name="plus" size={14} /> {t("review.addCase")}
         </button>
       </div>
 
@@ -731,37 +739,37 @@ export default function Review({
         <input
           type="search"
           className="search-field flex-1"
-          aria-label="Search test cases"
-          placeholder="Search ID, title, goal, req…"
+          aria-label={t("review.searchLabel")}
+          placeholder={t("review.searchPlaceholder")}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
         <label className="inline-flex items-center gap-1 text-[13.5px] text-mute">
-          Dimension
+          {t("review.dimension")}
           <select className="pick" value={dim} onChange={(e) => setDim(e.target.value)}>
-            <option value="all">All</option>
+            <option value="all">{t("review.all")}</option>
             {allDims.map((dm) => (
               <option key={dm} value={dm}>
-                {DIM_LABELS[dm] ?? dm}
+                {DIM_LABELS[dm] ? t(DIM_LABELS[dm]) : dm}
               </option>
             ))}
           </select>
         </label>
         <label className="inline-flex items-center gap-1 text-[13.5px] text-mute">
-          Severity
+          {t("review.severity")}
           <select className="pick" value={sev} onChange={(e) => setSev(e.target.value as Severity | "all")}>
-            <option value="all">All</option>
+            <option value="all">{t("review.all")}</option>
             {SEVERITIES.map((s) => (
               <option key={s} value={s}>
-                {s[0].toUpperCase() + s.slice(1)}
+                {t(SEV_LABELS[s])}
               </option>
             ))}
           </select>
         </label>
         <label className="inline-flex items-center gap-1 text-[13.5px] text-mute">
-          Requirement
+          {t("review.requirement")}
           <select className="pick" value={req} onChange={(e) => setReq(e.target.value)}>
-            <option value="all">All</option>
+            <option value="all">{t("review.all")}</option>
             {allReqs.map((r) => (
               <option key={r}>{r}</option>
             ))}
@@ -769,7 +777,7 @@ export default function Review({
         </label>
         {isFiltered && (
           <button type="button" className="ghost sm" onClick={clearFilters}>
-            Clear filters
+            {t("review.clearFilters")}
           </button>
         )}
       </div>
@@ -777,16 +785,16 @@ export default function Review({
       {coverageRows.length > 0 && (
         <details className="cov-box" open={uncoveredCount > 0}>
           <summary>
-            <span>Pre-execution requirement coverage</span>
+            <span>{t("review.coverageTitle")}</span>
             <span className="text-[13px] font-normal text-mute">
-              {coverageRows.length - uncoveredCount}/{coverageRows.length} covered ·{" "}
+              {t("review.covered", { n: coverageRows.length - uncoveredCount, total: coverageRows.length })} ·{" "}
               {Object.entries(mixCounts)
-                .map(([k, n]) => `${n} ${DIM_LABELS[k] ?? k}`)
+                .map(([k, n]) => `${n} ${DIM_LABELS[k] ? t(DIM_LABELS[k]) : k}`)
                 .join(" · ")}
             </span>
             {uncoveredCount > 0 && (
               <span className="pill warn ml-auto">
-                <Icon name="warn" size={14} /> {uncoveredCount} uncovered
+                <Icon name="warn" size={14} /> {t("review.uncovered", { n: uncoveredCount })}
               </span>
             )}
           </summary>
@@ -807,20 +815,20 @@ export default function Review({
                         title={tc.title}
                         onClick={() => jumpToCase(tc.key)}
                       >
-                        {tc.test_id ?? "New"}
-                        {!tc.approved && <span className="text-faint">(off)</span>}
+                        {tc.test_id ?? t("review.new")}
+                        {!tc.approved && <span className="text-faint">{t("review.off")}</span>}
                       </button>
                     ))
                   ) : (
                     <span className="pill warn">
-                      <Icon name="warn" size={14} /> No linked cases
+                      <Icon name="warn" size={14} /> {t("review.noLinked")}
                     </span>
                   )}
                 </div>
                 <div>
                   {row.linked.length === 0 && (
                     <button type="button" className="ghost sm" disabled={locked} onClick={() => add(row.req_id)}>
-                      <Icon name="plus" size={14} /> Add case
+                      <Icon name="plus" size={14} /> {t("review.addCase")}
                     </button>
                   )}
                 </div>
@@ -833,20 +841,20 @@ export default function Review({
       {deletedBanner && (
         <div className="banner info" role="status">
           <span className="flex-1">
-            Deleted <span className="mono">{deletedBanner}</span>.
+            {tr("review.deleted", { name: <span className="mono">{deletedBanner}</span> })}
           </span>
           <button type="button" className="ghost sm" onClick={handleUndo}>
-            Undo
+            {t("review.undo")}
           </button>
         </div>
       )}
 
       <div className="rows">
-        {visible.length === 0 && <div className="empty">{drafts.length ? "No cases match these filters." : "No test cases. Add one or generate again."}</div>}
+        {visible.length === 0 && <div className="empty">{drafts.length ? t("review.noMatch") : t("review.empty")}</div>}
         {visible.map((d) => {
           const idx = drafts.findIndex((item) => item.key === d.key);
           const isOpen = open === d.key;
-          const id = d.test_id ?? "New";
+          const id = d.test_id ?? t("review.new");
           const isRegen = Boolean(d.id && regeneratingId === d.id);
           const mode: ExecutionMode = d.execution_mode ?? "ui";
           const dbChecks = d.db_checks ?? [];
@@ -855,21 +863,21 @@ export default function Review({
             <div key={d.key} id={`tc-${d.key}`} className={`tc ${flashKey === d.key ? "flash" : ""}`}>
               <label className="ck">
                 <input type="checkbox" checked={d.approved} disabled={locked} onChange={(e) => update(d.key, { approved: e.target.checked })} />
-                <span className="sr">Approve {id}</span>
+                <span className="sr">{t("review.approveId", { id })}</span>
               </label>
               <span className="mono">{id}</span>
               <button type="button" className="ttl" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : d.key)}>
-                <span>{d.title || "Untitled"}</span>
+                <span>{d.title || t("review.untitled")}</span>
                 {d.category && <span className="tag">{d.category}</span>}
                 {usesDb(mode) && (
                   <span className="pill acc">
-                    {mode === "db_only" ? "DB Only" : "UI + DB"}
+                    {mode === "db_only" ? t("review.pill.dbOnly") : t("review.mode.uiDb")}
                     {dbChecks.length > 0 ? ` · ${dbChecks.length}` : ""}
                   </span>
                 )}
                 {mode !== "db_only" && apiChecks.length > 0 && (
                   <span className="pill acc">
-                    {mode === "api_only" ? "API Only" : "API"} · {apiChecks.length}
+                    {mode === "api_only" ? t("review.pill.apiOnly") : "API"} · {apiChecks.length}
                   </span>
                 )}
                 {d.source_req_ids.map((r) => (
@@ -877,9 +885,9 @@ export default function Review({
                     {r}
                   </span>
                 ))}
-                {problemOf(d) && (
+                {problemOf(d, t) && (
                   <span className="pill warn">
-                    <Icon name="warn" size={14} /> Needs detail
+                    <Icon name="warn" size={14} /> {t("review.needsDetail")}
                   </span>
                 )}
               </button>
@@ -888,8 +896,8 @@ export default function Review({
                 <button
                   type="button"
                   className="icon-btn"
-                  aria-label={`Regenerate ${id}`}
-                  title={d.id ? "Regenerate with AI" : "Save case before regenerating"}
+                  aria-label={t("review.regenerateId", { id })}
+                  title={d.id ? t("review.regenerateTitle") : t("review.regenerateSaveFirst")}
                   disabled={locked || !d.id || regeneratingId !== null}
                   onClick={() => {
                     if (d.id) onRequestRegenerate(d as TestCase);
@@ -900,8 +908,8 @@ export default function Review({
                 <button
                   type="button"
                   className="icon-btn"
-                  aria-label={`Duplicate ${id}`}
-                  title="Duplicate case"
+                  aria-label={t("review.duplicateId", { id })}
+                  title={t("review.duplicateTitle")}
                   disabled={locked}
                   onClick={() => duplicate(idx)}
                 >
@@ -910,8 +918,8 @@ export default function Review({
                 <button
                   type="button"
                   className="icon-btn"
-                  aria-label={`Move ${id} up`}
-                  title={isFiltered ? "Clear filters to reorder" : "Move up"}
+                  aria-label={t("review.moveUpId", { id })}
+                  title={isFiltered ? t("review.clearToReorder") : t("review.moveUp")}
                   disabled={locked || isFiltered || idx <= 0}
                   onClick={() => move(idx, -1)}
                 >
@@ -920,48 +928,48 @@ export default function Review({
                 <button
                   type="button"
                   className="icon-btn"
-                  aria-label={`Move ${id} down`}
-                  title={isFiltered ? "Clear filters to reorder" : "Move down"}
+                  aria-label={t("review.moveDownId", { id })}
+                  title={isFiltered ? t("review.clearToReorder") : t("review.moveDown")}
                   disabled={locked || isFiltered || idx >= drafts.length - 1}
                   onClick={() => move(idx, 1)}
                 >
                   <Icon name="down" />
                 </button>
-                <button type="button" className="icon-btn" aria-label={`Edit ${id}`} aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : d.key)}>
+                <button type="button" className="icon-btn" aria-label={t("review.editId", { id })} aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : d.key)}>
                   <Icon name="edit" />
                 </button>
-                <button type="button" className="icon-btn danger" aria-label={`Delete ${id}`} disabled={locked} onClick={() => remove(d.key)}>
+                <button type="button" className="icon-btn danger" aria-label={t("review.deleteId", { id })} disabled={locked} onClick={() => remove(d.key)}>
                   <Icon name="trash" />
                 </button>
               </div>
               {isOpen && (
                 <fieldset className="editor" disabled={locked}>
                   <label className="full">
-                    Title
+                    {t("review.f.title")}
                     <input className="field" value={d.title} onChange={(e) => update(d.key, { title: e.target.value }, "title")} />
                   </label>
                   <div className="full grid gap-1.5">
-                    <span className="text-[13.5px] text-mute">Execution mode</span>
+                    <span className="text-[13.5px] text-mute">{t("review.f.execMode")}</span>
                     <Segmented
-                      label="Execution mode"
-                      options={EXEC_MODES}
+                      label={t("review.f.execMode")}
+                      options={EXEC_MODES.map(([v, k]) => [v, t(k)] as const)}
                       value={mode}
                       onChange={(nextMode) => setExecutionMode(d.key, nextMode)}
                       disabled={locked ? ["ui", "ui_db", "db_only", "api_only"] : []}
                     />
                   </div>
                   <label>
-                    Severity
+                    {t("review.severity")}
                     <select className="field" value={d.severity} onChange={(e) => update(d.key, { severity: e.target.value as Severity })}>
                       {SEVERITIES.map((s) => (
                         <option key={s} value={s}>
-                          {s[0].toUpperCase() + s.slice(1)}
+                          {t(SEV_LABELS[s])}
                         </option>
                       ))}
                     </select>
                   </label>
                   <label>
-                    Requirements (comma-separated)
+                    {t("review.f.requirements")}
                     <input
                       className="field"
                       value={d.source_req_ids.join(", ")}
@@ -975,20 +983,20 @@ export default function Review({
                     />
                   </label>
                   <label>
-                    Persona
+                    {t("review.f.persona")}
                     <input className="field" value={d.persona} onChange={(e) => update(d.key, { persona: e.target.value }, "persona")} />
                   </label>
                   <label>
-                    Category / Type
+                    {t("review.f.category")}
                     <input
                       className="field"
-                      placeholder="e.g. Functional, Integration, Security"
+                      placeholder={t("review.f.categoryPh")}
                       value={d.category ?? ""}
                       onChange={(e) => update(d.key, { category: e.target.value }, "category")}
                     />
                   </label>
                   <label className="full">
-                    Preconditions
+                    {t("review.f.preconditions")}
                     <input className="field" value={d.preconditions} onChange={(e) => update(d.key, { preconditions: e.target.value }, "preconditions")} />
                   </label>
                   {mode !== "db_only" ? (
@@ -996,7 +1004,7 @@ export default function Review({
                       {usesBrowser(mode) && (
                         <>
                       <label className="full">
-                        Goal (what the browser agent does)
+                        {t("review.f.goal")}
                         <textarea
                           className="field"
                           value={d.navigation_goal}
@@ -1004,7 +1012,7 @@ export default function Review({
                         />
                       </label>
                       <label className="full">
-                        Expected result (what it must see)
+                        {t("review.f.expected")}
                         <textarea
                           className="field"
                           value={d.expected_observable_assertion}
@@ -1015,7 +1023,7 @@ export default function Review({
                       )}
                       <details className="full api-checks-box" open={apiChecks.length > 0 || mode === "api_only"}>
                         <summary className="api-checks-summary">
-                          <span>API assertions ({apiChecks.length})</span>
+                          <span>{t("review.api.title", { n: apiChecks.length })}</span>
                           <span className="api-checks-chevron" aria-hidden="true">
                             <Icon name="down" size={14} />
                           </span>
@@ -1024,11 +1032,11 @@ export default function Review({
                           <div className="api-checks-head">
                             <p className="hint m-0">
                               {mode === "api_only"
-                                ? "Each check is sent as a real request to the target origin (no browser). Use {{api_token}}, {{username}}, {{password}} for runtime secrets."
-                                : "Verified deterministically against captured XHR/Fetch API logs after UI actions complete."}
+                                ? t("review.api.hintApiOnly")
+                                : t("review.api.hintUi")}
                             </p>
                             <button type="button" className="ghost sm" disabled={locked} onClick={() => addApiCheck(d.key)}>
-                              <Icon name="plus" size={14} /> Add API check
+                              <Icon name="plus" size={14} /> {t("review.api.add")}
                             </button>
                           </div>
                           {apiChecks.map((chk, ai) => {
@@ -1036,29 +1044,29 @@ export default function Review({
                             return (
                               <div key={ai} className="api-check-card">
                                 <div className="api-check-card-head">
-                                  <span className="text-[13px] font-semibold text-ink">API check #{ai + 1}</span>
+                                  <span className="text-[13px] font-semibold text-ink">{t("review.api.n", { n: ai + 1 })}</span>
                                   <button
                                     type="button"
                                     className="ghost sm danger"
-                                    aria-label={`Remove API check ${ai + 1}`}
+                                    aria-label={t("review.api.removeN", { n: ai + 1 })}
                                     disabled={locked}
                                     onClick={() => removeApiCheck(d.key, ai)}
                                   >
-                                    <Icon name="trash" size={14} /> Remove
+                                    <Icon name="trash" size={14} /> {t("review.remove")}
                                   </button>
                                 </div>
                                 <div className="api-check-grid">
                                   <label>
-                                    Label
+                                    {t("review.f.label")}
                                     <input
                                       className="field"
-                                      placeholder="e.g. Order created"
+                                      placeholder={t("review.api.labelPh")}
                                       value={chk.label}
                                       onChange={(e) => updateApiCheck(d.key, ai, { label: e.target.value }, "label")}
                                     />
                                   </label>
                                   <label>
-                                    Method
+                                    {t("review.api.method")}
                                     <select
                                       className="field"
                                       value={chk.method}
@@ -1074,10 +1082,10 @@ export default function Review({
                                     </select>
                                   </label>
                                   <label>
-                                    Path pattern
+                                    {t("review.api.path")}
                                     <input
                                       className="field font-mono text-[13px]"
-                                      placeholder={mode === "api_only" ? "/api/orders" : "/api/orders or */checkout*"}
+                                      placeholder={mode === "api_only" ? "/api/orders" : t("review.api.pathPh")}
                                       value={chk.path_pattern}
                                       onChange={(e) =>
                                         updateApiCheck(d.key, ai, { path_pattern: e.target.value }, "path_pattern")
@@ -1085,14 +1093,14 @@ export default function Review({
                                     />
                                   </label>
                                   <label>
-                                    Expected status
+                                    {t("review.api.status")}
                                     <input
                                       className="field"
                                       type="number"
                                       min={100}
                                       max={599}
                                       step={1}
-                                      placeholder="e.g. 201"
+                                      placeholder={t("review.eg", { x: 201 })}
                                       value={
                                         chk.expected_status !== null &&
                                         chk.expected_status !== undefined &&
@@ -1112,10 +1120,10 @@ export default function Review({
                                     />
                                   </label>
                                   <label className={hasJsonPath ? "" : "api-check-full"}>
-                                    JSON path
+                                    {t("review.api.jsonPath")}
                                     <input
                                       className="field font-mono text-[13px]"
-                                      placeholder="e.g. data.status or items[0].id"
+                                      placeholder={t("review.api.jsonPathPh")}
                                       value={chk.json_path ?? ""}
                                       onChange={(e) => {
                                         const nextPath = e.target.value;
@@ -1130,7 +1138,7 @@ export default function Review({
                                   {hasJsonPath && (
                                     <>
                                       <label>
-                                        Operator
+                                        {t("review.f.operator")}
                                         <select
                                           className="field"
                                           value={chk.operator}
@@ -1145,17 +1153,17 @@ export default function Review({
                                         >
                                           {API_OPERATORS.map(([val, lbl]) => (
                                             <option key={val} value={val}>
-                                              {lbl}
+                                              {t(lbl)}
                                             </option>
                                           ))}
                                         </select>
                                       </label>
                                       {apiOpNeedsExpected(chk.operator) && (
                                         <label className="api-check-full">
-                                          Expected value
+                                          {t("review.api.expectedValue")}
                                           <input
                                             className="field"
-                                            placeholder="e.g. PAID"
+                                            placeholder={t("review.eg", { x: "PAID" })}
                                             value={chk.expected_value ?? ""}
                                             onChange={(e) =>
                                               updateApiCheck(d.key, ai, { expected_value: e.target.value }, "expected_value")
@@ -1168,7 +1176,7 @@ export default function Review({
                                   {mode === "api_only" && (
                                     <>
                                       <label className="api-check-full">
-                                        Headers (one per line, Name: value)
+                                        {t("review.api.headers")}
                                         <textarea
                                           className="field font-mono text-[13px]"
                                           rows={2}
@@ -1180,7 +1188,7 @@ export default function Review({
                                         />
                                       </label>
                                       <label className="api-check-full">
-                                        Query params (one per line, name: value)
+                                        {t("review.api.query")}
                                         <textarea
                                           className="field font-mono text-[13px]"
                                           rows={2}
@@ -1192,7 +1200,7 @@ export default function Review({
                                         />
                                       </label>
                                       <label className="api-check-full">
-                                        JSON body
+                                        {t("review.api.body")}
                                         <textarea
                                           className="field font-mono text-[13px]"
                                           rows={3}
@@ -1214,52 +1222,55 @@ export default function Review({
                     </>
                   ) : (
                     <p className="hint full m-0">
-                      DB-only mode skips the browser — only the read-only SQL checks below will run.
+                      {t("review.dbOnlyHint")}
                     </p>
                   )}
                   {usesDb(mode) && (
                     <div className="db-checks-sec full">
                       <div className="db-checks-head">
                         <div>
-                          <div className="text-[14px] font-semibold text-ink">Database checks (read-only SELECT)</div>
+                          <div className="text-[14px] font-semibold text-ink">{t("review.db.title")}</div>
                           <p className="hint m-0">
-                            Read-only SELECT / WITH only. Bound params available: <code>:login_username</code>,{" "}
-                            <code>:persona</code>, <code>:test_id</code>.
+                            {tr("review.db.hint", {
+                              a: <code>:login_username</code>,
+                              b: <code>:persona</code>,
+                              c: <code>:test_id</code>,
+                            })}
                           </p>
                         </div>
                         <button type="button" className="ghost sm" disabled={locked} onClick={() => addDbCheck(d.key)}>
-                          <Icon name="plus" size={14} /> Add DB check
+                          <Icon name="plus" size={14} /> {t("review.db.add")}
                         </button>
                       </div>
                       {dbChecks.length === 0 && (
-                        <div className="hint m-0 text-warn">Add at least one DB check to run database verification.</div>
+                        <div className="hint m-0 text-warn">{t("review.db.needOne")}</div>
                       )}
                       {dbChecks.map((chk, ci) => (
                         <div key={ci} className="db-check-card">
                           <div className="db-check-card-head">
-                            <span className="text-[13px] font-semibold text-ink">DB check #{ci + 1}</span>
+                            <span className="text-[13px] font-semibold text-ink">{t("review.db.n", { n: ci + 1 })}</span>
                             <button
                               type="button"
                               className="ghost sm danger"
-                              aria-label={`Remove DB check ${ci + 1}`}
+                              aria-label={t("review.db.removeN", { n: ci + 1 })}
                               disabled={locked}
                               onClick={() => removeDbCheck(d.key, ci)}
                             >
-                              <Icon name="trash" size={14} /> Remove
+                              <Icon name="trash" size={14} /> {t("review.remove")}
                             </button>
                           </div>
                           <div className="db-check-grid">
                             <label>
-                              Label
+                              {t("review.f.label")}
                               <input
                                 className="field"
-                                placeholder="e.g. Order created with PAID status"
+                                placeholder={t("review.db.labelPh")}
                                 value={chk.label}
                                 onChange={(e) => updateDbCheck(d.key, ci, { label: e.target.value }, "label")}
                               />
                             </label>
                             <label>
-                              Assertion type
+                              {t("review.db.assertionType")}
                               <select
                                 className="field"
                                 value={chk.assertion_type}
@@ -1282,14 +1293,14 @@ export default function Review({
                               >
                                 {DB_ASSERTION_TYPES.map(([val, lbl]) => (
                                   <option key={val} value={val}>
-                                    {lbl}
+                                    {t(lbl)}
                                   </option>
                                 ))}
                               </select>
                             </label>
                             {needsOperator(chk.assertion_type) && (
                               <label>
-                                Operator
+                                {t("review.f.operator")}
                                 <select
                                   className="field"
                                   value={chk.operator}
@@ -1307,10 +1318,10 @@ export default function Review({
                             )}
                             {needsColumn(chk.assertion_type) && (
                               <label>
-                                Column
+                                {t("review.db.column")}
                                 <input
                                   className="field"
-                                  placeholder="e.g. status"
+                                  placeholder={t("review.eg", { x: "status" })}
                                   value={chk.column ?? ""}
                                   onChange={(e) => updateDbCheck(d.key, ci, { column: e.target.value }, "column")}
                                 />
@@ -1318,10 +1329,10 @@ export default function Review({
                             )}
                             {needsExpected(chk.assertion_type) && (
                               <label>
-                                Expected
+                                {t("review.db.expected")}
                                 <input
                                   className="field"
-                                  placeholder={chk.assertion_type === "row_count" ? "e.g. 1" : "e.g. PAID"}
+                                  placeholder={t("review.eg", { x: chk.assertion_type === "row_count" ? 1 : "PAID" })}
                                   value={chk.expected ?? ""}
                                   onChange={(e) => updateDbCheck(d.key, ci, { expected: e.target.value }, "expected")}
                                 />
@@ -1329,7 +1340,7 @@ export default function Review({
                             )}
                           </div>
                           <label>
-                            SQL query (SELECT only)
+                            {t("review.db.sql")}
                             <textarea
                               className="field db-sql-field"
                               placeholder="SELECT status, total FROM orders WHERE email = :login_username ORDER BY id DESC LIMIT 1"
@@ -1341,12 +1352,12 @@ export default function Review({
                       ))}
                     </div>
                   )}
-                  {d.review_note && <p className="full m-0 text-[13.5px] text-mute">Reviewer: {d.review_note}</p>}
+                  {d.review_note && <p className="full m-0 text-[13.5px] text-mute">{t("review.reviewer", { note: d.review_note })}</p>}
                   <div className="ed-acts">
                     <button type="button" className="primary" onClick={() => setOpen(null)}>
-                      Done
+                      {t("review.done")}
                     </button>
-                    {problemOf(d) && <span className="text-[13.5px] text-warn">{problemOf(d)}</span>}
+                    {problemOf(d, t) && <span className="text-[13.5px] text-warn">{problemOf(d, t)}</span>}
                   </div>
                 </fieldset>
               )}
@@ -1357,21 +1368,21 @@ export default function Review({
 
       <details className="mt-8" open={notes.length > 0}>
         <summary className="flex min-h-9 cursor-pointer items-center gap-2 font-medium text-acc">
-          <span>Assumptions &amp; questions for BA ({notes.length})</span>
-          {notesSave === "saving" && <span className="text-[13px] font-normal text-mute">Saving…</span>}
-          {notesSave === "error" && <span className="text-[13px] font-normal text-bad">Save failed</span>}
+          <span>{t("review.notes.title", { n: notes.length })}</span>
+          {notesSave === "saving" && <span className="text-[13px] font-normal text-mute">{t("common.saving")}</span>}
+          {notesSave === "error" && <span className="text-[13px] font-normal text-bad">{t("review.notes.saveFailed")}</span>}
         </summary>
         <p className="hint mt-1">
-          Recorded by the QA Reviewer or imported from Jira. Included in exported SIT test scripts and sign-off reports.
+          {t("review.notes.hint")}
         </p>
         <div className="rows">
-          {notes.length === 0 && <div className="empty">No assumptions or open questions logged yet.</div>}
+          {notes.length === 0 && <div className="empty">{t("review.notes.empty")}</div>}
           {notes.map((n, i) => (
             <div key={i} className="row">
               <div className="grid flex-1 gap-2 sm:grid-cols-[140px_180px_minmax(0,1fr)]">
                 <select
                   className="field"
-                  aria-label={`Note ${i + 1} type`}
+                  aria-label={t("review.notes.typeN", { n: i + 1 })}
                   disabled={locked}
                   value={n.kind}
                   onChange={(e) => {
@@ -1381,14 +1392,14 @@ export default function Review({
                 >
                   {NOTE_KINDS.map(([k, l]) => (
                     <option key={k} value={k}>
-                      {l}
+                      {t(l)}
                     </option>
                   ))}
                 </select>
                 <input
                   className="field"
-                  aria-label={`Note ${i + 1} label`}
-                  placeholder="Topic / Req ID"
+                  aria-label={t("review.notes.labelN", { n: i + 1 })}
+                  placeholder={t("review.notes.labelPh")}
                   disabled={locked}
                   value={n.label}
                   onChange={(e) => {
@@ -1398,8 +1409,8 @@ export default function Review({
                 />
                 <input
                   className="field"
-                  aria-label={`Note ${i + 1} detail`}
-                  placeholder="Clarification needed or assumption made"
+                  aria-label={t("review.notes.detailN", { n: i + 1 })}
+                  placeholder={t("review.notes.detailPh")}
                   disabled={locked}
                   value={n.detail}
                   onChange={(e) => {
@@ -1411,7 +1422,7 @@ export default function Review({
               <button
                 type="button"
                 className="icon-btn danger"
-                aria-label={`Delete note ${i + 1}`}
+                aria-label={t("review.notes.deleteN", { n: i + 1 })}
                 disabled={locked}
                 onClick={() => updateNotes(notes.filter((_, idx) => idx !== i), true)}
               >
@@ -1427,7 +1438,7 @@ export default function Review({
             disabled={locked}
             onClick={() => updateNotes([...notes, { kind: "assumption", label: "", detail: "" }], true)}
           >
-            <Icon name="plus" size={14} /> Add note
+            <Icon name="plus" size={14} /> {t("review.notes.add")}
           </button>
         </div>
       </details>
