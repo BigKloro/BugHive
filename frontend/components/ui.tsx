@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { BrowserOutcome, ExportMeta, ModelPairing, RtmStatus, Severity, TokenUsage, Verdict } from "@/types/api";
-import { artifactUrl } from "@/lib/api";
+import { artifactUrl, fetchArtifact, getApiToken } from "@/lib/api";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 
 // ---- Icons (16px, currentColor) ----
@@ -313,11 +313,35 @@ export function BarNote({ id, children }: { id?: string; children?: ReactNode })
 
 // ---- Evidence ----
 
+// ponytail: loads eagerly; add an IntersectionObserver if token-mode pages with many screenshots get slow.
+function TokenImage({ src, alt, className }: { src: string; alt: string; className?: string }) {
+  const [blobUrl, setBlobUrl] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    const ctrl = new AbortController();
+    let url: string | undefined;
+    fetchArtifact(src, ctrl.signal).then(
+      (blob) => {
+        if (ctrl.signal.aborted) return;
+        url = URL.createObjectURL(blob);
+        setBlobUrl(url);
+      },
+      () => undefined, // alt text stays visible, like a broken <img>
+    );
+    return () => {
+      ctrl.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [src]);
+  // eslint-disable-next-line @next/next/no-img-element -- blob URL
+  return <img src={blobUrl} alt={alt} className={className ?? "shot"} />;
+}
+
 /** Annotated WebP evidence served by the backend artifact route. */
 export function Screenshot({ path, alt, className }: { path: string | null; alt: string; className?: string }) {
   const { t } = useI18n();
   const src = artifactUrl(path);
   if (!src) return <div className={`shot shot-empty ${className ?? ""}`}>{t("common.noScreenshot")}</div>;
+  if (getApiToken()) return <TokenImage key={src} src={src} alt={alt} className={className} />;
   // eslint-disable-next-line @next/next/no-img-element -- local API-served artifact, no optimization needed
   return <img src={src} alt={alt} loading="lazy" className={className ?? "shot"} />;
 }

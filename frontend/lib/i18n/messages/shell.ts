@@ -55,6 +55,9 @@ export const en = {
   "shell.regen.negative": "Add negative / edge check",
   "shell.regen.persona": "Align to target persona",
   "shell.regen.simplify": "Simplify browser steps",
+  "shell.token.title": "API token required",
+  "shell.token.hint": "Enter the BUGHIVE_API_TOKEN value from the backend. It is kept until you close this tab.",
+  "shell.token.rejected": "The backend rejected that token.",
 } as const;
 
 export const id: Record<keyof typeof en, string> = {
@@ -113,4 +116,7 @@ export const id: Record<keyof typeof en, string> = {
   "shell.regen.negative": "Tambah cek negatif / edge",
   "shell.regen.persona": "Sesuaikan dengan persona",
   "shell.regen.simplify": "Sederhanakan langkah browser",
+  "shell.token.title": "Perlu token API",
+  "shell.token.hint": "Masukkan nilai BUGHIVE_API_TOKEN dari backend. Token disimpan sampai tab ini ditutup.",
+  "shell.token.rejected": "Backend menolak token tersebut.",
 };

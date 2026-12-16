@@ -185,7 +185,7 @@ def test_fixtures_api_upload_list_delete(tmp_path: Path) -> None:
     artifacts = tmp_path / "artifacts"
     app.dependency_overrides = {get_db: lambda: db, get_artifacts_dir: lambda: artifacts}
     try:
-        client = TestClient(app)
+        client = TestClient(app, base_url="http://localhost")
         rid = client.post("/api/runs", json={"title": "Fx", "target_url": "https://example.com"}).json()["id"]
         res = client.post(f"/api/runs/{rid}/fixtures", files={"file": ("../evil name.csv", b"a,b\n")})
         assert res.status_code == 200 and res.json() == [{"name": "evil_name.csv", "size": 4}]

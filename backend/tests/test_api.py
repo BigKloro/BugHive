@@ -170,7 +170,7 @@ def client(tmp_path: Path) -> TestClient:
         get_artifacts_dir: lambda: artifacts,
         get_agent_builder: lambda: lambda d: FakeAgent(d, tmp_path),
     }
-    yield TestClient(app)
+    yield TestClient(app, base_url="http://localhost")
     app.dependency_overrides = {}
 
 
