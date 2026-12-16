@@ -22,7 +22,7 @@ from urllib.parse import urljoin, urlparse
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Page, Request, Response, Route, async_playwright
+from playwright.async_api import Page, Request, Response, Route, WebSocketRoute, async_playwright
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from app.browser.api_logs import (
@@ -43,6 +43,7 @@ from app.browser.guardrails import (
     check_fill_form_safety,
     check_payment_safety,
     clamp_max_steps,
+    host_resolver_rules,
     is_readonly_request_allowed,
     mask_sensitive_text,
     sanitize_captured_vars,
@@ -453,6 +454,7 @@ class PlaywrightBrowserAgent:
         final_screenshot_path: str | None = None
         consecutive_selector_errors = 0
         consecutive_action_errors = 0
+        blocked_redirect_url: str | None = None
 
         def _record_deviation(raw_note: str | None) -> str | None:
             clean = sanitize_site_note(raw_note or "", secrets=secrets)
@@ -463,11 +465,12 @@ class PlaywrightBrowserAgent:
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(
                 headless=request.headless,
-                args=list(CHROMIUM_LAUNCH_ARGS),
+                args=[*CHROMIUM_LAUNCH_ARGS, f"--host-resolver-rules={host_resolver_rules(allowed_hosts)}"],
             )
             context = await browser.new_context(
                 viewport={"width": 1280, "height": 800},
                 accept_downloads=False,
+                service_workers="block",  # their requests would bypass context.route
                 ignore_https_errors=request.ignore_https_errors,  # opt-in for self-signed staging/UAT certs
             )
 
@@ -492,7 +495,16 @@ class PlaywrightBrowserAgent:
                     return
                 await route.continue_()
 
+            async def _enforce_ws_route(ws: WebSocketRoute) -> None:
+                # ws(s):// -> http(s):// so the same allowlist check applies
+                if validate_allowed_url(re.sub(r"^ws", "http", ws.url, flags=re.IGNORECASE), allowed_hosts):
+                    ws.connect_to_server()
+                    return
+                _record_deviation("Blocked a WebSocket to a host outside the allowlist")
+                await ws.close(code=1008, reason="Host outside allowlist")
+
             await context.route("**/*", _enforce_host_route)
+            await context.route_web_socket("**/*", _enforce_ws_route)
             page = await context.new_page()
             page.on(
                 "console",
@@ -505,6 +517,12 @@ class PlaywrightBrowserAgent:
             page.on("pageerror", lambda err: console_errors.append(str(err)))
 
             def _on_request(req: Request) -> None:
+                nonlocal blocked_redirect_url
+                if req.redirected_from and not validate_allowed_url(req.url, allowed_hosts):
+                    if req.is_navigation_request() and req.frame == page.main_frame:
+                        blocked_redirect_url = req.url.split("?", 1)[0].split("#", 1)[0]  # query may hold OAuth codes
+                    else:
+                        _record_deviation(f"Blocked a redirect to {urlparse(req.url).hostname} (outside the allowlist)")
                 req_started[id(req)] = time.perf_counter()
                 if len(req_started) > 200:
                     excess = len(req_started) - 200
@@ -610,8 +628,16 @@ class PlaywrightBrowserAgent:
                     evidence_summary = f"Timed out navigating to '{start_url}': {exc}"
                 except PlaywrightError as exc:
                     final_outcome = "agent_blocked"
-                    failure_reason = "navigation_error"
-                    evidence_summary = f"Failed to navigate to '{start_url}': {exc}"
+                    if blocked_redirect_url:
+                        failure_reason = "host_blocked"
+                        evidence_summary = (
+                            f"'{start_url}' redirects to disallowed host '{blocked_redirect_url}' "
+                            f"(allowed: {list(allowed_hosts)})."
+                        )
+                        blocker_action_needed = "Use the final URL as the target, or add its host to the allowed hosts."
+                    else:
+                        failure_reason = "navigation_error"
+                        evidence_summary = f"Failed to navigate to '{start_url}': {exc}"
 
                 if final_outcome is None:
                     for step in range(1, max_steps + 1):
@@ -636,7 +662,10 @@ class PlaywrightBrowserAgent:
                             yield {"event": "browser.step_completed", "data": self._step_event(run_id, request, rec)}
                             final_outcome = "agent_blocked"
                             failure_reason = "host_blocked"
-                            evidence_summary = f"Drifted to disallowed host '{page.url}' (allowed: {list(allowed_hosts)})."
+                            evidence_summary = (
+                                f"Drifted to disallowed host '{blocked_redirect_url or page.url}' "
+                                f"(allowed: {list(allowed_hosts)})."
+                            )
                             break
 
                         snapshot = await capture_page_snapshot(

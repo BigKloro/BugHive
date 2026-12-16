@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from collections import Counter
@@ -62,6 +63,23 @@ def allowed_hosts_for_url(
         if cleaned and cleaned not in hosts:
             hosts.append(cleaned)
     return tuple(hosts)
+
+
+def host_resolver_rules(allowed_hosts: Iterable[str]) -> str:
+    """Build Chromium `--host-resolver-rules` that make every host outside the allowlist unresolvable.
+
+    Playwright routing never sees redirect hops; this blocks them (and WebSockets) in the network stack.
+    ponytail: a system proxy resolves names itself, so behind one only routing and the per-step URL
+    check apply.
+    """
+    rules = ["MAP * ~NOTFOUND"]
+    for host in allowed_hosts:
+        with contextlib.suppress(UnicodeError):
+            ascii_host = host if ":" in host else host.encode("idna").decode("ascii")
+            # No `*` or `,`: a crafted host entry must not widen the rules.
+            if re.fullmatch(r"[a-z0-9._-]+|[0-9a-f:.]+", ascii_host):
+                rules.append(f"EXCLUDE {ascii_host}")
+    return ", ".join(rules)
 
 
 def validate_allowed_url(
