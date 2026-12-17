@@ -11,9 +11,11 @@ Enforces strict read-only verification guarantees:
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Iterable
 from datetime import date, datetime, time
 from decimal import Decimal
+from itertools import pairwise
 from pathlib import PurePath
 from typing import Any
 from urllib.parse import urlparse
@@ -64,8 +66,40 @@ _FORBIDDEN_SQL_KEYWORDS: frozenset[str] = frozenset(
         "LOAD_FILE",
         "SHUTDOWN",
         "KILL",
+        # T-SQL runs a second statement without any semicolon (`SELECT 1 WAITFOR ...`)
+        "COMMIT",
+        "ROLLBACK",
+        "WAITFOR",
+        "DBCC",
+        "DENY",
+        "RECONFIGURE",
+        "WRITETEXT",
+        "UPDATETEXT",
     }
 )
+# Plausible column names on their own, dangerous only as a pair.
+_FORBIDDEN_SQL_PAIRS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("BACKUP", "DATABASE"),
+        ("BACKUP", "LOG"),
+        ("RESTORE", "DATABASE"),
+        ("RESTORE", "LOG"),
+        ("ENABLE", "TRIGGER"),
+        ("DISABLE", "TRIGGER"),
+    }
+)
+
+# Functions that write, run other SQL, touch server files/sessions, or stall the server.
+# ponytail: denylist; a custom function can still have side effects, so use a SELECT-only DB account.
+_FORBIDDEN_FUNCTION_RE = re.compile(
+    r"^(?:pg_(?!typeof$|size_pretty$|get_\w+def$).*|lo_.*|dblink.*|xp_.*|sp_.*|sys_(?:exec|eval)"
+    r"|set_config|nextval|setval|(?:query|cursor|table|schema|database)_to_xml\w*|ts_stat"
+    r"|load_extension|readfile|writefile|edit|fts3_tokenizer"
+    r"|sleep|benchmark|get_lock|release_lock|release_all_locks)$",
+    re.IGNORECASE,
+)
+_FUNCTION_CALL_RE = re.compile(r"(?<!\w)(\w+)[\"`\]]?\s*\(")
+_DOLLAR_QUOTE_RE = re.compile(r"\$\w*\$")
 
 _SENSITIVE_COLUMN_PATTERNS: tuple[str, ...] = (
     "password",
@@ -264,8 +298,69 @@ def _strip_sql_comments(query: str) -> str:
     return "".join(out)
 
 
-def _scan_sql_outside_strings(sql: str) -> tuple[bool, list[str]]:
-    """Return `(has_semicolon, uppercase_word_tokens)` outside single-quoted literals."""
+def _blank_literals(sql: str) -> str:
+    """Return `sql` with string literal contents removed, rejecting dialect-ambiguous quoting.
+
+    The target engine is unknown here. Anything PostgreSQL, MySQL, SQL Server and SQLite would
+    tokenize differently could hide live SQL inside what this scanner sees as a string.
+    """
+    if "\x00" in sql:
+        raise DbGuardrailError("NUL characters are not allowed in SQL queries.")
+    if "\\" in sql:  # an escape in MySQL and PostgreSQL E'' strings, a plain character elsewhere
+        raise DbGuardrailError(
+            "Backslashes are not allowed in SQL text. Pass the value as a bind parameter (:name)."
+        )
+
+    out: list[str] = []
+    n = len(sql)
+    i = 0
+    in_bracket = False  # SQL Server [identifier], or a PostgreSQL array/subscript
+    while i < n:
+        ch = sql[i]
+        if ch == "'":
+            start = i
+            i += 1
+            while i < n and (sql[i] != "'" or sql[i + 1 : i + 2] == "'"):
+                i += 2 if sql[i] == "'" else 1
+            if i >= n:
+                raise DbGuardrailError("Unterminated single-quoted string literal in SQL query.")
+            i += 1
+            if in_bracket and "]" in sql[start:i]:
+                raise DbGuardrailError("Ambiguous quote inside [...] in SQL query.")
+            out.append("''")
+            continue
+        if ch in {'"', "`"}:
+            end = sql.find(ch, i + 1)
+            if end < 0:
+                raise DbGuardrailError("Unterminated quoted identifier in SQL query.")
+            name = sql[i + 1 : end]
+            if not re.fullmatch(r"[\w .$-]+", name) or "--" in name:
+                raise DbGuardrailError(
+                    "Quoted identifiers may contain only letters, digits, spaces and _ . $ -"
+                )
+            out.append(sql[i : end + 1])  # kept, so quoted function names are still checked
+            i = end + 1
+            continue
+        if ch == "[":
+            in_bracket = True
+        elif ch == "]":
+            if sql[i + 1 : i + 2] == "]":
+                raise DbGuardrailError("']]' is not allowed in SQL queries.")
+            in_bracket = False
+        elif ch == "#" and re.search(r"[\r\n]", sql[i:]):
+            # MySQL comment start; PostgreSQL JSON operators (#>>) are fine on the last line.
+            raise DbGuardrailError("'#' must not be followed by another line in SQL queries.")
+        elif ch == "$" and _DOLLAR_QUOTE_RE.match(sql, i):
+            raise DbGuardrailError("Dollar-quoted strings are not allowed in SQL queries.")
+        elif sql.startswith(("--", "/*", "*/"), i):
+            raise DbGuardrailError("Ambiguous SQL comment marker in SQL query.")
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _scan_sql_tokens(sql: str) -> tuple[bool, list[str]]:
+    """Return `(has_semicolon, uppercase_word_tokens)` for SQL already passed to `_blank_literals`."""
     tokens: list[str] = []
     has_semicolon = False
     n = len(sql)
@@ -273,19 +368,6 @@ def _scan_sql_outside_strings(sql: str) -> tuple[bool, list[str]]:
 
     while i < n:
         ch = sql[i]
-
-        # Skip single-quoted string literals completely
-        if ch == "'":
-            i += 1
-            while i < n:
-                if sql[i] == "'":
-                    if i + 1 < n and sql[i + 1] == "'":
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                i += 1
-            continue
 
         if ch == ";":
             has_semicolon = True
@@ -337,7 +419,8 @@ def validate_readonly_sql(query: str) -> str:
     if not stripped:
         raise DbGuardrailError("SQL query cannot contain only a semicolon.")
 
-    has_semicolon, tokens = _scan_sql_outside_strings(stripped)
+    code = _blank_literals(stripped)
+    has_semicolon, tokens = _scan_sql_tokens(code)
     if has_semicolon:
         raise DbGuardrailError(
             "Multiple SQL statements (embedded semicolons) are not allowed in read-only checks."
@@ -357,6 +440,14 @@ def validate_readonly_sql(query: str) -> str:
             raise DbGuardrailError(
                 f"Forbidden SQL keyword '{token}' is not allowed in read-only queries."
             )
+
+    for pair in pairwise(tokens):
+        if pair in _FORBIDDEN_SQL_PAIRS:
+            raise DbGuardrailError(f"Forbidden SQL statement '{' '.join(pair)}'.")
+
+    for func in _FUNCTION_CALL_RE.findall(code):
+        if _FORBIDDEN_FUNCTION_RE.match(func):
+            raise DbGuardrailError(f"Function '{func}' is not allowed in read-only queries.")
 
     if first_token == "WITH" and "SELECT" not in tokens[1:]:
         raise DbGuardrailError("CTE (WITH) query must contain a SELECT statement.")
