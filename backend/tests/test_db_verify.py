@@ -434,6 +434,24 @@ class TestSqliteRunner:
         assert "secret" not in bad_scheme.detail
         assert "secret" not in bad_scheme.masked_target
 
+    def test_aliased_sensitive_column_is_masked(self, tmp_path: Path) -> None:
+        db_file = _create_sample_sqlite_db(tmp_path / "app.sqlite")
+        spec = DbCheckSpec(
+            id="alias",
+            label="Aliased hash",
+            query="SELECT password_hash AS h, username FROM users WHERE id = 1",
+            assertion_type="field_equals",
+            column="h",
+            expected="bcrypt$super_secret_hash",
+        )
+        results, status = run_db_checks([spec], dsn=f"sqlite:///{db_file.name}", project_root=tmp_path)
+        assert status == "ok"
+        res = results[0]
+        assert res.passed is True  # assertion still runs on the real value
+        assert "super_secret" not in res.model_dump_json(exclude={"expected_summary"})
+        assert res.actual_summary == f"h={REDACTED_DB_VALUE}"
+        assert res.sample_rows == [{"h": REDACTED_DB_VALUE, "username": REDACTED_DB_VALUE}]
+
     def test_run_db_checks_all_assertion_types_and_param_binding(self, tmp_path: Path) -> None:
         db_file = _create_sample_sqlite_db(tmp_path / "shop.sqlite")
         dsn = f"sqlite:///{db_file.name}"

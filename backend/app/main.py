@@ -875,7 +875,8 @@ def get_jira_issue(key: str) -> dict[str, Any]:
 
 @app.post("/api/specs/import-pdf", response_model=PdfExtractResult)
 async def import_prd_pdf(file: Annotated[UploadFile, File()]) -> PdfExtractResult:
-    raw = await file.read()
+    # Stops just past the extractor's 20 MB limit, which then rejects the file.
+    raw = await _read_upload_bounded(file, max_bytes=20 * 1024 * 1024)
     try:
         return await anyio.to_thread.run_sync(
             lambda: extract_prd_pdf(raw, filename=file.filename or "prd.pdf")

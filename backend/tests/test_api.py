@@ -453,6 +453,12 @@ def test_jira_pdf_google_and_regenerate_endpoints(
         files={"file": ("bad.pdf", b"not-a-pdf", "application/pdf")},
     )
     assert bad_pdf.status_code == 400
+    big_pdf = client.post(
+        "/api/specs/import-pdf",
+        files={"file": ("big.pdf", b"%PDF-1.7\n" + b"0" * (21 * 1024 * 1024), "application/pdf")},
+    )
+    assert big_pdf.status_code == 400
+    assert "maximum allowed size" in big_pdf.json()["detail"]
 
     # Google OAuth status, auth-url, callback state validation, disconnect, upload
     assert client.get("/api/google/status").json()["configured"] is False
