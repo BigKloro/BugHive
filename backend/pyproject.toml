@@ -12,8 +12,11 @@ dependencies = [
     "pyyaml>=6.0.0",
     "qdrant-client>=1.12.0,<2.0.0",
     "fastembed>=0.5.0,<1.0.0",
-    "langchain-core>=0.3.25,<1.0.0",
-    "langgraph>=0.2.60,<1.0.0",
+    "langchain-core>=1.2.22,<2.0.0",
+    "langgraph>=1.0.10,<2.0.0",
+    # Not imported directly; floors keep pip-audit advisories out of transitive deps.
+    "langgraph-checkpoint>=4.1.1",
+    "langgraph-sdk>=0.4.4",
     "aiosqlite>=0.20.0,<0.22.0",
     "playwright>=1.49.0,<2.0.0",
     "pillow>=10.0.0",
