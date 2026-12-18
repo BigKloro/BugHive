@@ -49,7 +49,7 @@ try {
         -ArgumentList "-m", "uvicorn", "app.main:app", "--port", "8000"
     $frontend = Start-Process -FilePath "node" -NoNewWindow -PassThru `
         -WorkingDirectory $frontendDir `
-        -ArgumentList "`"$nextBin`"", "dev", "--port", "3000"
+        -ArgumentList "`"$nextBin`"", "dev", "--hostname", "127.0.0.1", "--port", "3000"
 
     Write-Host "Backend:  http://localhost:8000  (API docs at /docs)" -ForegroundColor Green
     Write-Host "Frontend: http://localhost:3000" -ForegroundColor Green

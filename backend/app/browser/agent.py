@@ -506,15 +506,21 @@ class PlaywrightBrowserAgent:
             await context.route("**/*", _enforce_host_route)
             await context.route_web_socket("**/*", _enforce_ws_route)
             page = await context.new_page()
+            def _add_console_error(text: str) -> None:
+                # Page scripts log tokens, auth headers and URLs with secrets in them.
+                safe = redact_payload_excerpt(text, content_type="text/plain", secrets=secrets)
+                if safe:
+                    console_errors.append(safe)
+
             page.on(
                 "console",
                 lambda msg: (
-                    console_errors.append(msg.text)
+                    _add_console_error(msg.text)
                     if msg.type == "error" and "ERR_BLOCKED_BY_CLIENT" not in msg.text
                     else None
                 ),
             )
-            page.on("pageerror", lambda err: console_errors.append(str(err)))
+            page.on("pageerror", lambda err: _add_console_error(str(err)))
 
             def _on_request(req: Request) -> None:
                 nonlocal blocked_redirect_url

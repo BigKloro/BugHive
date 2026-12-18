@@ -726,8 +726,19 @@ def run_db_checks(
                 for secret in secret_tuple:
                     if secret in actual_summary:
                         actual_summary = actual_summary.replace(secret, REDACTED_DB_VALUE)
+                # ponytail: an alias (`password AS p`) hides the source column. When the SQL names
+                # a credential-like identifier that is not itself a result column (an alias, an
+                # expression or just a filter), show no values at all. Assertions still run on the
+                # real rows; tracing aliases exactly needs a SQL parser.
+                mentioned = {t.lower() for t in re.findall(r"\w+", cleaned_sql) if is_sensitive_column(t)}
+                mask_all = not mentioned <= {c.lower() for c in columns}
+                col = (spec.column or "").strip()
+                if mask_all and col and actual_summary.startswith(f"{col}="):
+                    actual_summary = f"{col}={REDACTED_DB_VALUE}"
                 sample_rows = [
-                    mask_row_values(row, secrets=secret_tuple)
+                    dict.fromkeys(row, REDACTED_DB_VALUE)
+                    if mask_all
+                    else mask_row_values(row, secrets=secret_tuple)
                     for row in capped_rows[:MAX_SAMPLE_ROWS]
                 ]
                 results.append(
