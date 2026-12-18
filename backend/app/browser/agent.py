@@ -289,9 +289,12 @@ class PlaywrightBrowserAgent:
         llm = self.llm_factory(role="browser", pairing=request.model_pairing)
         structured = llm.with_structured_output(BrowserDecision)
 
+        # The model only sees the current page, so its own notes from earlier steps are its memory
+        # of what it already checked; without them it re-checks earlier states until the loop guard fires.
         history_lines = [
             f"Step {s.step}: {s.action} {s.target or ''} -> {s.outcome}"
             + (f" [WARNING: {s.warning}]" if s.warning else "")
+            + (f" | noted: {s.goal_progress[:200]}" if s.goal_progress else "")
             for s in trajectory[-8:]
         ]
         history_block = "\n".join(history_lines) if history_lines else "(none yet)"
@@ -1209,7 +1212,15 @@ class PlaywrightBrowserAgent:
                                     page, run_dir, f"step_{step:02d}.webp", request,
                                     bbox=target_el.bbox,
                                 )
-                                target_label = f"{target_label} option='{val}'"
+                                # The element text is the option selected *before* this step; showing it
+                                # next to the new value ("'Name (A to Z)' option='lohi'") made the model
+                                # think values and labels were mismatched and re-check in a loop.
+                                chosen = next(
+                                    (o for o in target_el.options if val in (o["value"], o["label"])), None
+                                )
+                                chosen_text = f"'{chosen['label']}' (value '{chosen['value']}')" if chosen else f"'{val}'"
+                                base_label = format_element_label(target_el.model_copy(update={"text": ""}))
+                                target_label = f"{base_label} -> selected option {chosen_text}"
 
                             elif decision.action == "press_key":
                                 raw_key = (decision.text_value or "").strip()
