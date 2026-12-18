@@ -670,6 +670,7 @@ export default function Execute({
   const [ignoreHttps, setIgnoreHttps] = useState(false);
   const [fullPageShots, setFullPageShots] = useState(false);
   const [maskPii, setMaskPii] = useState(false);
+  const [maskUsername, setMaskUsername] = useState(false);
   const [fixtures, setFixtures] = useState<FixtureInfo[]>([]);
   const [fixtureError, setFixtureError] = useState<string | null>(null);
   const [fixtureBusy, setFixtureBusy] = useState(false);
@@ -1107,6 +1108,7 @@ export default function Execute({
       ignore_https_errors: ignoreHttps,
       full_page_screenshots: fullPageShots,
       mask_pii_screenshots: maskPii,
+      mask_username: maskUsername,
     };
     if (username.trim()) req.login_username = username.trim();
     if (password) req.login_password = password;
@@ -1672,6 +1674,13 @@ export default function Execute({
           <span className="d">{t("execute.set.maskPiiHint")}</span>
         </div>
         <Switch label={t("execute.set.maskPii")} checked={maskPii} onChange={setMaskPii} />
+      </div>
+      <div className="row">
+        <div>
+          <span className="t">{t("execute.set.maskUsername")}</span>
+          <span className="d">{t("execute.set.maskUsernameHint")}</span>
+        </div>
+        <Switch label={t("execute.set.maskUsername")} checked={maskUsername} onChange={setMaskUsername} />
       </div>
       <details className="py-2" open={fixtures.length > 0 || undefined}>
         <summary className="flex min-h-9 cursor-pointer items-center font-medium text-acc">
