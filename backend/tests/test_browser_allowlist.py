@@ -25,7 +25,7 @@ def _serve(handler: type[BaseHTTPRequestHandler]) -> ThreadingHTTPServer:
 
 @pytest.fixture
 def sites() -> Iterator[tuple[int, int, list[str]]]:
-    """(app port, other port, paths the other server received). Only host `localhost` is allowed."""
+    """(app port, other port, paths the other server received). Only `localhost:<app port>` is allowed."""
     hits: list[str] = []
 
     class Other(BaseHTTPRequestHandler):
@@ -53,7 +53,8 @@ def sites() -> Iterator[tuple[int, int, list[str]]]:
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
-            urls = [f"http://127.0.0.1:{other_port}/direct", "/redirect-fetch", "/ok-redirect"]
+            urls = [f"http://127.0.0.1:{other_port}/direct", f"http://localhost:{other_port}/ok-direct",
+                    "/redirect-fetch", "/ok-redirect"]
             script = "".join(f"fetch('{u}').catch(()=>0);" for u in urls)
             script += "".join(
                 f"new WebSocket('ws://{h}:{other_port}/{p}');"
@@ -94,10 +95,13 @@ async def _run(url: str, tmp_path: Path, llm: _LLM) -> dict[str, Any]:
 async def test_subresource_redirect_and_websocket_stay_inside(
     sites: tuple[int, int, list[str]], tmp_path: Path
 ) -> None:
-    app_port, _, hits = sites
+    app_port, other_port, hits = sites
     result = await _run(f"http://localhost:{app_port}/", tmp_path, _LLM(DONE))
     assert result["outcome"] == "test_passed"
-    assert sorted(hits) == ["/ok-redirect", "/ok-ws"]  # allowed host still works both ways
+    # Another port on the allowed host is blocked for direct fetches and WebSockets. A redirect hop
+    # still reaches it: resolver rules know hosts, not ports, so it is only recorded afterwards.
+    assert sorted(hits) == ["/ok-redirect"]
+    assert f"Redirect to localhost:{other_port} is outside the allowlist" in result["deviation_notes"]
 
 
 async def test_start_url_redirect_is_blocked_with_clear_reason(

@@ -43,25 +43,50 @@ def clamp_max_steps(requested_max_steps: int, cap: int = MAX_STEP_CAP) -> int:
     return max(1, min(int(requested_max_steps), cap))
 
 
+_WEB_PORTS = frozenset({80, 443})
+
+
+def _parse_host_entry(raw: str) -> tuple[str, int | None] | None:
+    """Parse an allowlist entry (`host`, `host:port`, `[v6]:port` or a URL) into (host, port).
+
+    Port None means the default web ports 80 and 443, so an http -> https upgrade stays allowed.
+    """
+    cleaned = (raw or "").strip().lower()
+    if not cleaned:
+        return None
+    parsed = urlparse(cleaned if "://" in cleaned else "//" + cleaned)
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if not parsed.hostname:
+        return None
+    return parsed.hostname, (None if port in _WEB_PORTS else port)
+
+
+def _format_host_entry(host: str, port: int | None) -> str:
+    shown = f"[{host}]" if ":" in host else host
+    return shown if port is None else f"{shown}:{port}"
+
+
 def allowed_hosts_for_url(
     target_url: str,
     extra_allowed_hosts: Iterable[str] = (),
 ) -> tuple[str, ...]:
-    """Derive a per-run host allowlist locked to the target URL origin plus explicit extras."""
+    """Derive a per-run host allowlist locked to the target URL origin plus explicit extras.
+
+    Entries are `host` (ports 80/443) or `host:port` when the target or extra names another port.
+    """
     hosts: list[str] = []
     parsed = urlparse((target_url or "").strip())
     if parsed.scheme.lower() in {"http", "https"} and parsed.hostname:
-        hosts.append(parsed.hostname.lower())
+        target = _parse_host_entry(parsed.netloc.rsplit("@", 1)[-1])
+        if target:
+            hosts.append(_format_host_entry(*target))
     for raw in extra_allowed_hosts:
-        cleaned = raw.strip().lower()
-        if not cleaned:
-            continue
-        if "://" in cleaned:
-            p = urlparse(cleaned)
-            if p.hostname:
-                cleaned = p.hostname.lower()
-        if cleaned and cleaned not in hosts:
-            hosts.append(cleaned)
+        entry = _parse_host_entry(raw)
+        if entry and _format_host_entry(*entry) not in hosts:
+            hosts.append(_format_host_entry(*entry))
     return tuple(hosts)
 
 
@@ -70,14 +95,19 @@ def host_resolver_rules(allowed_hosts: Iterable[str]) -> str:
 
     Playwright routing never sees redirect hops; this blocks them (and WebSockets) in the network stack.
     ponytail: a system proxy resolves names itself, so behind one only routing and the per-step URL
-    check apply.
+    check apply. Resolver rules know hosts, not ports: a redirect hop to another port on an allowed
+    host is caught afterwards (_on_request), not prevented.
     """
     rules = ["MAP * ~NOTFOUND"]
-    for host in allowed_hosts:
+    for entry in allowed_hosts:
+        parsed = _parse_host_entry(entry)
+        if not parsed:
+            continue
+        host = parsed[0]
         with contextlib.suppress(UnicodeError):
             ascii_host = host if ":" in host else host.encode("idna").decode("ascii")
             # No `*` or `,`: a crafted host entry must not widen the rules.
-            if re.fullmatch(r"[a-z0-9._-]+|[0-9a-f:.]+", ascii_host):
+            if re.fullmatch(r"[a-z0-9._-]+|[0-9a-f:.]+", ascii_host) and f"EXCLUDE {ascii_host}" not in rules:
                 rules.append(f"EXCLUDE {ascii_host}")
     return ", ".join(rules)
 
@@ -86,7 +116,10 @@ def validate_allowed_url(
     url: str,
     allowed_hosts: Iterable[str],
 ) -> bool:
-    """Return True iff `url` is http(s) with no embedded credentials and hostname in `allowed_hosts`."""
+    """Return True iff `url` is http(s) with no embedded credentials and its host and port are allowed.
+
+    A `host` entry allows ports 80 and 443; a `host:port` entry allows only that port.
+    """
     if not url or not isinstance(url, str):
         return False
     cleaned = url.strip()
@@ -94,15 +127,21 @@ def validate_allowed_url(
         return False
 
     parsed = urlparse(cleaned)
-    if parsed.scheme.lower() not in {"http", "https"}:
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
         return False
     if parsed.username or parsed.password:
         return False
     if not parsed.hostname:
         return False
+    try:
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except ValueError:
+        return False
 
-    normalized_allowed = {h.strip().lower() for h in allowed_hosts if h and h.strip()}
-    return parsed.hostname.lower() in normalized_allowed
+    entries = {e for e in (_parse_host_entry(h) for h in allowed_hosts if h) if e}
+    host = parsed.hostname.lower()
+    return (host, port) in entries or (port in _WEB_PORTS and (host, None) in entries)
 
 
 def origin_for_url(url: str) -> str:
