@@ -382,6 +382,38 @@ class TestSqliteRunner:
         finally:
             conn.close()
 
+    @pytest.mark.parametrize(
+        "dsn",
+        [
+            r"\\attacker.example\share\x.db",
+            "sqlite:///\\\\attacker.example\\share\\x.db",
+            "sqlite:////" + "/attacker.example/share/x.db",
+            r"\\?\UNC\attacker.example\share\x.db",
+        ],
+    )
+    def test_sqlite_network_paths_rejected_before_any_file_access(
+        self, dsn: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        touched: list[Path] = []
+
+        def _record(path: Path, *_a: Any, **_k: Any) -> bool:
+            touched.append(path)
+            return False
+
+        monkeypatch.setattr(Path, "exists", _record)
+        monkeypatch.setattr(Path, "is_file", _record)
+        res = test_db_connection(dsn)
+        monkeypatch.undo()
+        assert touched == []
+        assert res.ok is False
+        assert "local file" in res.detail
+
+    def test_sqlite_dsn_needs_database_suffix(self, tmp_path: Path) -> None:
+        _create_sample_sqlite_db(tmp_path / "Cookies")
+        res = test_db_connection("sqlite:///Cookies", project_root=tmp_path)
+        assert res.ok is False
+        assert ".sqlite" in res.detail
+
     def test_test_db_connection_sqlite_valid_and_missing(self, tmp_path: Path) -> None:
         db_file = _create_sample_sqlite_db(tmp_path / "app.sqlite")
 

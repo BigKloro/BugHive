@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 import time
@@ -13,6 +14,7 @@ from typing import Any, Literal
 from urllib.parse import unquote, urlparse
 
 from app.db_verify.guardrails import (
+    _SQLITE_FILE_SUFFIXES,
     DB_STATEMENT_TIMEOUT_MS,
     MAX_DB_ROWS,
     MAX_SAMPLE_ROWS,
@@ -352,6 +354,19 @@ def _connect_sqlite_readonly(
     project_root: Path | None = None,
 ) -> sqlite3.Connection:
     db_path = _resolve_sqlite_path(dsn, project_root=project_root)
+    # Check before touching the filesystem: even exists() on a UNC path makes Windows
+    # connect to that server and send the user's NTLM credentials.
+    if os.path.splitdrive(str(db_path))[0].startswith(("\\\\", "//")):
+        raise DbConnectionError(
+            "SQLite database must be a local file, not a network or device path.",
+            masked_target=masked_target,
+        )
+    # The suffix keeps other local SQLite stores (browser cookies, history) out of reach.
+    if db_path.suffix.lower() not in _SQLITE_FILE_SUFFIXES:
+        raise DbConnectionError(
+            "SQLite database file must end in .sqlite, .sqlite3 or .db.",
+            masked_target=masked_target,
+        )
     if not db_path.exists() or not db_path.is_file():
         raise DbConnectionError(
             f"SQLite database file not found: {masked_target}",
