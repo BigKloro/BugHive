@@ -18,6 +18,7 @@ import type {
   TestCase,
 } from "@/types/api";
 import type { SwarmView } from "@/lib/swarm";
+import { overBudget } from "@/lib/stepBudget";
 import { api } from "@/lib/api";
 import {
   BarNote,
@@ -935,6 +936,10 @@ export default function Execute({
     () => selectedCaseIds.map((id) => approvedById.get(id)).filter((tc): tc is TestCase => Boolean(tc)),
     [selectedCaseIds, approvedById],
   );
+  const longCases = selectedCases.filter(
+    (tc) => ["ui", "ui_db"].includes(tc.execution_mode ?? "ui") && overBudget(tc.navigation_goal, maxSteps),
+  );
+  const fittingBudget = STEP_BUDGETS.find((b) => longCases.every((tc) => !overBudget(tc.navigation_goal, Number(b))));
 
   const needsDb = selectedCases.some(
     (t) => ["ui_db", "db_only"].includes(t.execution_mode ?? "ui") || (t.db_checks?.length ?? 0) > 0,
@@ -1621,6 +1626,18 @@ export default function Execute({
           onChange={setStepBudget}
         />
       </div>
+      {longCases.length > 0 && (
+        <div className="banner warn" role="status">
+          <Icon name="warn" />
+          <div>
+            {t(fittingBudget ? "execute.set.stepBudgetWarn" : "execute.set.stepBudgetSplit", {
+              ids: longCases.map((tc) => tc.test_id || tc.title).join(", "),
+              max: maxSteps,
+              n: fittingBudget ?? "",
+            })}
+          </div>
+        </div>
+      )}
       <div className="row">
         <div>
           <span className="t">Headless</span>
