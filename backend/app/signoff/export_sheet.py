@@ -102,6 +102,37 @@ _ALIGN_LEFT = Alignment(horizontal="left", vertical="center", wrap_text=True)
 _ALIGN_CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
 
+def _formula(ws: Worksheet, row: int, column: int, text: str) -> Any:
+    """Write a formula this module built. Every other "=..." string is exported as text."""
+    cell = ws.cell(row=row, column=column, value=text)
+    ws.__dict__.setdefault("_bughive_formulas", set()).add(cell.coordinate)
+    return cell
+
+
+def _neutralize_formulas(wb: Workbook) -> None:
+    """Turn data that starts with "=" (titles, notes, page text) into plain text cells.
+
+    openpyxl stores any string starting with "=" as a live formula, so an uploaded
+    requirement or a tested page could plant one (for example =HYPERLINK or =WEBSERVICE).
+    """
+    for ws in wb.worksheets:
+        trusted = ws.__dict__.get("_bughive_formulas", set())
+        for row in ws.iter_rows():
+            for cell in row:
+                if cell.data_type == "f" and cell.coordinate not in trusted:
+                    cell.data_type = "s"
+
+
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(value: Any) -> Any:
+    """Prefix a quote so spreadsheet apps show the value as text instead of running it."""
+    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
 def _fill(hex_color: str) -> PatternFill:
     return PatternFill(start_color=hex_color, end_color=hex_color, fill_type="solid")
 
@@ -516,7 +547,7 @@ def _build_defect_list_sheet(
     )
     for offset, (label, formula, fill_hex) in enumerate(summary_rows, start=4):
         ws.cell(row=offset, column=1, value=label)
-        ws.cell(row=offset, column=2, value=formula)
+        _formula(ws, offset, 2, formula)
         _style_range(ws, 1, offset, 2, offset, fill_hex=fill_hex, font=_FONT_BOLD, alignment=_ALIGN_LEFT)
         ws.cell(row=offset, column=2).alignment = _ALIGN_CENTER
 
@@ -679,18 +710,17 @@ def _build_rtm_sheet(
             ref=req_cell.coordinate,
             location=f"'Test Script'!A{target_row}",
         )
-        ws.cell(row=r, column=3, value=f'=COUNTIFS(\'Test Script\'!A:A,$A{r}&"-*")')
-        ws.cell(row=r, column=4, value=f'=COUNTIFS(\'Test Script\'!A:A,$A{r}&"-*",\'Test Script\'!I:I,"Passed")')
-        ws.cell(row=r, column=5, value=f'=COUNTIFS(\'Test Script\'!A:A,$A{r}&"-*",\'Test Script\'!I:I,"Failed")')
-        ws.cell(row=r, column=6, value=f'=COUNTIFS(\'Test Script\'!A:A,$A{r}&"-*",\'Test Script\'!I:I,"Not Tested")')
-        ws.cell(row=r, column=7, value=f'=COUNTIFS(\'Test Script\'!A:A,$A{r}&"-*",\'Test Script\'!I:I,"Drop")')
-        ws.cell(
-            row=r,
-            column=8,
-            value=(
-                f'=IF(C{r}-G{r}=0,"0%",REPT("█",ROUND((D{r}/(C{r}-G{r}))*10,0))'
-                f'&" "&TEXT(D{r}/(C{r}-G{r}),"0%")&" "&REPT("░",10-ROUND((D{r}/(C{r}-G{r}))*10,0)))'
-            ),
+        _formula(ws, r, 3, f'=COUNTIFS(\'Test Script\'!A:A,$A{r}&"-*")')
+        _formula(ws, r, 4, f'=COUNTIFS(\'Test Script\'!A:A,$A{r}&"-*",\'Test Script\'!I:I,"Passed")')
+        _formula(ws, r, 5, f'=COUNTIFS(\'Test Script\'!A:A,$A{r}&"-*",\'Test Script\'!I:I,"Failed")')
+        _formula(ws, r, 6, f'=COUNTIFS(\'Test Script\'!A:A,$A{r}&"-*",\'Test Script\'!I:I,"Not Tested")')
+        _formula(ws, r, 7, f'=COUNTIFS(\'Test Script\'!A:A,$A{r}&"-*",\'Test Script\'!I:I,"Drop")')
+        _formula(
+            ws,
+            r,
+            8,
+            f'=IF(C{r}-G{r}=0,"0%",REPT("█",ROUND((D{r}/(C{r}-G{r}))*10,0))'
+            f'&" "&TEXT(D{r}/(C{r}-G{r}),"0%")&" "&REPT("░",10-ROUND((D{r}/(C{r}-G{r}))*10,0)))',
         )
         prio_cell = ws.cell(row=r, column=9, value=grp["priority_label"])
 
@@ -724,8 +754,8 @@ def _build_rtm_sheet(
         for col in (1, 2, 3):
             ws.merge_cells(start_row=start_r, start_column=col, end_row=end_r, end_column=col)
         ws.cell(row=start_r, column=1, value=label)
-        ws.cell(row=start_r, column=2, value=count_formula)
-        ws.cell(row=start_r, column=3, value=pct_formula)
+        _formula(ws, start_r, 2, count_formula)
+        _formula(ws, start_r, 3, pct_formula)
         _style_range(ws, 1, start_r, 3, end_r, fill_hex=fill_hex, font=_FONT_BOLD, alignment=_ALIGN_CENTER)
         ws.cell(row=start_r, column=1).alignment = _ALIGN_LEFT
         if pct_formula:
@@ -740,7 +770,7 @@ def _build_rtm_sheet(
     )
     for row_num, label, formula, _ in helper_rows:
         lbl_cell = ws.cell(row=row_num, column=12, value=label)
-        val_cell = ws.cell(row=row_num, column=13, value=formula)
+        val_cell = _formula(ws, row_num, 13, formula)
         lbl_cell.font = Font(name=_FONT_FAMILY, size=9, color="6B7280")
         val_cell.font = Font(name=_FONT_FAMILY, size=9, color="6B7280")
 
@@ -909,6 +939,7 @@ def export_xlsx(
         created_by=created_by,
     )
     _build_note_sheet(ws_notes, run, facts)
+    _neutralize_formulas(wb)
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -923,22 +954,21 @@ def export_csv(run: dict[str, Any]) -> str:
     writer.writerow(_TEST_SCRIPT_HEADERS)
     for grp in groups:
         for item in grp["cases"]:
-            writer.writerow(
-                (
-                    item["exported_tc_id"],
-                    str(item["tc"].get("title") or ""),
-                    item["pos_neg"],
-                    item["priority_label"],
-                    item["type"],
-                    item["precondition"],
-                    item["steps"],
-                    item["expected_result"],
-                    item["status"],
-                    item["tested_by"],
-                    item["execution_date"],
-                    item["notes"],
-                    item["reference"],
-                    item["feature_priority"],
-                )
+            row = (
+                item["exported_tc_id"],
+                str(item["tc"].get("title") or ""),
+                item["pos_neg"],
+                item["priority_label"],
+                item["type"],
+                item["precondition"],
+                item["steps"],
+                item["expected_result"],
+                item["status"],
+                item["tested_by"],
+                item["execution_date"],
+                item["notes"],
+                item["reference"],
+                item["feature_priority"],
             )
+            writer.writerow([_csv_safe(v) for v in row])
     return "\ufeff" + buf.getvalue()
