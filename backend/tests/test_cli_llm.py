@@ -53,6 +53,17 @@ def test_agy_args_put_prompt_last(fake_which: None) -> None:
     assert "--json-schema" not in cli_llm._build_agy_args("hi", "m", None)
 
 
+def test_agy_runs_without_tools(fake_which: None, tmp_path: Path) -> None:
+    args = cli_llm._build_agy_args("p", "m", None)
+    assert args[args.index("--agent") + 1] == "bughive-llm"
+    deny = json.loads(args[args.index("--settings") + 1])["permissions"]["deny"]
+    assert {"command(*)", "read_file(*)", "write_file(*)", "mcp(*)"} <= set(deny)
+    assert cli_llm._prepare_agy_workspace(tmp_path, None) is None
+    agent = (tmp_path / ".agents" / "agents" / "bughive-llm.md").read_text(encoding="utf-8")
+    assert "name: bughive-llm\n" in agent
+    assert "tools: [finish]\n" in agent
+
+
 def test_missing_cli_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli_llm.shutil, "which", lambda name: None)
     with pytest.raises(RuntimeError, match="claude"):
