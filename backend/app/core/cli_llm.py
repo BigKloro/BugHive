@@ -46,6 +46,37 @@ _STRIPPED_API_KEYS = frozenset(
 )
 
 
+# agy is an agent CLI: by default it reads files anywhere, writes files, runs commands,
+# searches the web and calls MCP servers. Prompts carry untrusted page and document text,
+# so each call runs as a custom agent whose only tool is `finish` (agy returns --json-schema
+# output through it), plus deny rules for anything that agent still gets (MCP calls) or
+# that a future agy version might add back.
+_AGY_AGENT = "bughive-llm"
+_AGY_AGENT_FILE = f"""---
+name: {_AGY_AGENT}
+description: Text-only model for BugHive. Only the finish tool (needed for --json-schema).
+mainAgent: true
+subagent: false
+tools: [finish]
+---
+{_SYSTEM_PROMPT}
+"""
+_AGY_SETTINGS = json.dumps(
+    {
+        "permissions": {
+            "deny": [
+                "command(*)",
+                "read_file(*)",
+                "write_file(*)",
+                "edit_file(*)",
+                "mcp(*)",
+                "url(*)",
+            ]
+        }
+    }
+)
+
+
 def _flatten_messages(messages: Any) -> str:
     """Flatten LangChain messages (or plain string) into a single prompt string."""
     if isinstance(messages, str):
@@ -107,6 +138,10 @@ def _build_agy_args(
         "--output-format",
         "json",
         "--disable-slash-commands",
+        "--agent",
+        _AGY_AGENT,
+        "--settings",
+        _AGY_SETTINGS,
     ]
     if schema_path is not None:
         args += ["--json-schema", str(schema_path)]
@@ -142,6 +177,18 @@ def _parse_claude_output(stdout: bytes, structured: bool, model: str = "") -> An
             return out["structured_output"]
         return json.loads(str(out.get("result", "{}")))
     return str(out.get("result", ""))
+
+
+def _prepare_agy_workspace(tmp_dir: Path, schema: dict[str, Any] | None) -> Path | None:
+    """Write the tool-less agent definition (and schema) into agy's per-call workspace."""
+    agents_dir = tmp_dir / ".agents" / "agents"
+    agents_dir.mkdir(parents=True)
+    (agents_dir / f"{_AGY_AGENT}.md").write_text(_AGY_AGENT_FILE, encoding="utf-8")
+    if schema is None:
+        return None
+    schema_path = tmp_dir / "schema.json"
+    schema_path.write_text(json.dumps(schema), encoding="utf-8")
+    return schema_path
 
 
 def _parse_agy_output(stdout: bytes, structured: bool) -> Any:
@@ -190,10 +237,7 @@ def run_cli(
         return _parse_claude_output(proc.stdout, structured=schema is not None, model=model)
 
     with tempfile.TemporaryDirectory(prefix="bughive_agy_") as tmp_dir:
-        schema_path: Path | None = None
-        if schema is not None:
-            schema_path = Path(tmp_dir) / "schema.json"
-            schema_path.write_text(json.dumps(schema), encoding="utf-8")
+        schema_path = _prepare_agy_workspace(Path(tmp_dir), schema)
         args = _build_agy_args(prompt=prompt, model=model, schema_path=schema_path)
         proc = subprocess.run(
             args,
@@ -242,10 +286,7 @@ async def arun_cli(
         return _parse_claude_output(stdout, structured=schema is not None, model=model)
 
     with tempfile.TemporaryDirectory(prefix="bughive_agy_") as tmp_dir:
-        schema_path: Path | None = None
-        if schema is not None:
-            schema_path = Path(tmp_dir) / "schema.json"
-            schema_path.write_text(json.dumps(schema), encoding="utf-8")
+        schema_path = _prepare_agy_workspace(Path(tmp_dir), schema)
         args = _build_agy_args(prompt=prompt, model=model, schema_path=schema_path)
         proc = await asyncio.create_subprocess_exec(
             *args,
