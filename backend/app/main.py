@@ -321,6 +321,7 @@ class ExecuteRequest(BaseModel):
     ignore_https_errors: bool = False  # opt-in for self-signed staging/UAT certs
     full_page_screenshots: bool = False
     mask_pii_screenshots: bool = False
+    mask_username: bool = False  # mask the login username in api_only evidence; off: usernames show
     # Transient credentials & DB target: used for this request only, never persisted or echoed.
     login_username: str | None = None
     login_password: SecretStr | None = None
@@ -701,6 +702,7 @@ async def _evaluate_api_only(
         allowed_hosts=allowed_hosts_for_url(run["target_url"], run["extra_allowed_hosts"]),
         readonly=body.readonly_mode,
         verify_tls=not body.ignore_https_errors,
+        mask_username=body.mask_username,
         placeholders={
             "api_token": body.api_token.get_secret_value() if body.api_token else "",
             "username": body.login_username or "",

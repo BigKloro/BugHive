@@ -62,12 +62,14 @@ async def run_api_checks(
     allowed_hosts: tuple[str, ...],
     readonly: bool = False,
     verify_tls: bool = True,
+    mask_username: bool = False,
     placeholders: dict[str, str] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[list[ApiLogEntry], list[ApiCheckResult], str | None]:
     """Return (redacted logs, results, blocker kind). Blocker kind: 'host_blocked' | 'api_request_error' | None."""
     ph = {k: v for k, v in (placeholders or {}).items() if v}
-    secrets = tuple(ph.values())
+    # The username is substituted but masked only on request: it is an identity, and evidence often needs to show it.
+    secrets = tuple(v for k, v in ph.items() if mask_username or k != "username")
     logs: list[ApiLogEntry] = []
     results: list[ApiCheckResult] = []
     blocker: str | None = None

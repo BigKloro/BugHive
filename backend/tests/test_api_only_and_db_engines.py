@@ -184,3 +184,31 @@ def test_missing_driver_gives_install_hint(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setitem(sys.modules, "pymysql", None)
     with pytest.raises(DbConnectionError, match="pip install pymysql"):
         _open_readonly_connection("mysql://ro@db.local/app", engine="mysql", masked_target="m")
+
+
+def test_api_only_shows_username_but_masks_password() -> None:
+    _, results, _ = asyncio.run(run_api_checks(
+        [ApiCheckSpec.model_validate({"label": "me", "method": "GET", "path_pattern": "/api/me",
+                                      "headers": {"Authorization": "Bearer {{api_token}}"},
+                                      "json_path": "user.name", "operator": "equals", "expected_value": "maker1"})],
+        base_url="https://app.test/",
+        allowed_hosts=("app.test",),
+        placeholders={"api_token": TOKEN, "username": "maker1", "password": "pw-zz-4471"},
+        transport=httpx.MockTransport(_handler),
+    ))
+    assert results[0].passed and '"maker1"' in results[0].actual_summary
+    assert TOKEN not in results[0].model_dump_json()
+
+
+def test_api_only_masks_username_when_asked() -> None:
+    _, results, _ = asyncio.run(run_api_checks(
+        [ApiCheckSpec.model_validate({"label": "me", "method": "GET", "path_pattern": "/api/me",
+                                      "headers": {"Authorization": "Bearer {{api_token}}"},
+                                      "json_path": "user.name", "operator": "equals", "expected_value": "maker1"})],
+        base_url="https://app.test/",
+        allowed_hosts=("app.test",),
+        placeholders={"api_token": TOKEN, "username": "maker1"},
+        mask_username=True,
+        transport=httpx.MockTransport(_handler),
+    ))
+    assert results[0].passed and "maker1" not in results[0].actual_summary

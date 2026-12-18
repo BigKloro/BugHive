@@ -546,6 +546,7 @@ export interface ExecuteRequest {
   ignore_https_errors?: boolean;
   full_page_screenshots?: boolean;
   mask_pii_screenshots?: boolean;
+  mask_username?: boolean;
   login_username?: string;
   login_password?: string;
   role_credentials?: { role: string; username: string; password: string }[];
