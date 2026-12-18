@@ -85,10 +85,20 @@ def test_luhn_and_payment_blocking() -> None:
 
 def test_host_allowlist_is_locked_to_target_origin() -> None:
     hosts = allowed_hosts_for_url("https://Shop.Example.com:8443/app", ["cdn.example.net", "https://auth.example.org/x", " "])
-    assert hosts == ("shop.example.com", "cdn.example.net", "auth.example.org")
+    assert hosts == ("shop.example.com:8443", "cdn.example.net", "auth.example.org")
     assert allowed_hosts_for_url("file:///C:/x.html") == ()
+    assert allowed_hosts_for_url("http://app.test:80/", ["api.test:9000", "[::1]:8020", "API.test:9000"]) == (
+        "app.test", "api.test:9000", "[::1]:8020"
+    )
+    assert validate_allowed_url("https://app.test/", ["app.test"])  # http -> https upgrade stays allowed
+    assert validate_allowed_url("http://[::1]:8020/x", ["[::1]:8020"])
+    assert not validate_allowed_url("http://app.test:99999/", ["app.test"])
 
-    assert validate_allowed_url("https://shop.example.com/cart", hosts)
+    assert validate_allowed_url("https://shop.example.com:8443/cart", hosts)
+    assert not validate_allowed_url("https://shop.example.com/cart", hosts)  # 443 is not the target port
+    assert not validate_allowed_url("http://shop.example.com:8080/", hosts)
+    assert validate_allowed_url("https://cdn.example.net:443/a.js", hosts)
+    assert not validate_allowed_url("http://cdn.example.net:8080/a.js", hosts)
     assert validate_allowed_url("http://cdn.example.net/a.js", hosts)
     assert not validate_allowed_url("https://evil.example.com/", hosts)
     assert not validate_allowed_url("https://user:pw@shop.example.com/", hosts)

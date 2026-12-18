@@ -531,7 +531,9 @@ class PlaywrightBrowserAgent:
                     if req.is_navigation_request() and req.frame == page.main_frame:
                         blocked_redirect_url = req.url.split("?", 1)[0].split("#", 1)[0]  # query may hold OAuth codes
                     else:
-                        _record_deviation(f"Blocked a redirect to {urlparse(req.url).hostname} (outside the allowlist)")
+                        # Other hosts never resolve; another port on an allowed host is only seen here, after the hop.
+                        hop = urlparse(req.url)  # hostname + port only: netloc may carry user:password
+                        _record_deviation(f"Redirect to {hop.hostname}{f':{hop.port}' if hop.port else ''} is outside the allowlist")
                 req_started[id(req)] = time.perf_counter()
                 if len(req_started) > 200:
                     excess = len(req_started) - 200
