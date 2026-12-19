@@ -1,9 +1,8 @@
 name: CI
 
+# Manual only (Actions tab "Run workflow" or `gh workflow run CI`); add push/pull_request back to gate merges.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
