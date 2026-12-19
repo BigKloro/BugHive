@@ -71,6 +71,16 @@ cd ..
 Copy-Item .env.example .env   # optional: change the default provider and models
 ```
 
+With [uv](https://docs.astral.sh/uv/) instead of `py` (uv venvs have no pip):
+
+```powershell
+uv venv --python 3.12 .venv
+uv pip install --python .venv\Scripts\python.exe -e "backend[dev]"
+.venv\Scripts\python.exe -m playwright install chromium
+```
+
+To rebuild a stale venv, delete `.venv` and run the same steps.
+
 `.env` holds only the provider choice, default model per role and local storage paths. There are no secrets to configure.
 
 ## Run
