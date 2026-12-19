@@ -28,3 +28,11 @@ Thumbs.db
 
 # Agent project context (local handoff notes, not shipped)
 context/
+
+# Product demo video (video/)
+video/out/
+video/footage/
+video/node_modules/
+video/audio/*
+!video/audio/CREDITS.md
+video/public/
