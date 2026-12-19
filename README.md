@@ -132,23 +132,9 @@ cd frontend && npm run lint && npm run build   # PowerShell 7+
 
 ## Architecture
 
-```text
-┌───────────────────── Next.js workspace (:3000) ──────────────────────┐
-│ Run history · new-run form · model pairing · swarm visualizer        │
-│ test case editor · browser screenshot filmstrip · sign-off report    │
-└──────────────────────────────┬───────────────────────────────────────┘
-                               │ REST + Server-Sent Events
-┌──────────────────────────────┴──── FastAPI (:8000) ──────────────────┐
-│ rag/      embedded Qdrant: dense + BM25 hybrid search, reranker      │
-│ agents/   LangGraph: spec analyst → 3 parallel writers → reviewer    │
-│ browser/  Playwright agent: Observe → Decide → Act → Verify          │
-│ signoff/  deterministic verdict, RTM, defects + LLM summary          │
-│ core/     CLI LLM adapter (claude -p / agy -p), settings, SQLite     │
-└───────┬──────────────────────┬───────────────────────┬───────────────┘
-        │                      │                       │
-  claude / agy CLI      storage/ (SQLite,        artifacts/ (WebP
-  (your login)          Qdrant on disk)          step screenshots)
-```
+<p align="center">
+  <img src="docs/architecture.webp" width="720" alt="BugHive system architecture: Next.js workspace, FastAPI core service, claude/agy CLI, storage and artifacts">
+</p>
 
 ```text
 backend/app/core/     settings, CLI LLM adapter, SQLite store
