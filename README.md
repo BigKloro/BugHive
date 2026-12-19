@@ -164,6 +164,6 @@ data/corpus/          200 synthetic SauceDemo requirement documents
 
 ## Versioning & License
 
-See [CHANGELOG.md](CHANGELOG.md) for release notes (`v0.1.0`).
+See [CHANGELOG.md](CHANGELOG.md) for release notes (`v0.2.0`).
 
 Licensed under [MIT](LICENSE). SauceDemo is a public demo site provided by Sauce Labs for practicing test automation; this project is not affiliated with Sauce Labs.
