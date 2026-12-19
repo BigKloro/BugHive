@@ -168,7 +168,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-app = FastAPI(title="BugHive", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="BugHive", version="0.2.0", lifespan=lifespan)
 # Added before CORS so CORS stays outermost: preflights pass and 401/403 carry CORS headers.
 app.add_middleware(AccessGuardMiddleware, settings=get_settings())
 app.add_middleware(

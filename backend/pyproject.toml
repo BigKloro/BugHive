@@ -1,6 +1,6 @@
 [project]
 name = "bughive-backend"
-version = "0.1.0"
+version = "0.2.0"
 description = "BugHive — Local AI QA Copilot: Spec-to-Test Swarm, Parallel Playwright Browser Execution, and Evidence-Backed SIT Sign-Off Summaries"
 requires-python = ">=3.12,<3.14"
 dependencies = [
