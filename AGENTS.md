@@ -24,7 +24,7 @@ Read context/DECISIONS.md before changing a design choice.
 - Verify UI changes with headless Playwright from the venv (light/dark at 390/1440/1920, no console errors, no horizontal scroll) before reporting done.
 
 ## Keep context current
-After each finished step, update context/STATE.md before starting the next one.
+After each finished step, update context/STATE.md before starting the next one. Keep it under 60 lines and 4 KB.
 When the user states a lasting rule, add it under Rules right away.
 Log design choices in context/DECISIONS.md.
 Never write passwords, API keys, tokens or personal data into these files.
